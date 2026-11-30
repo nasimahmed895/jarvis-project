@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import re
 import threading
 import time
@@ -612,6 +613,32 @@ def shutdown(timeout: float = 5.0) -> bool:
     """Stop the singleton's background sweep (app exit). True when stopped."""
     r = _runner
     return True if r is None else r.shutdown(timeout)
+
+
+def scheduled_fire(row: dict, slot_key: str) -> str:
+    """core.scheduler fire hook: a fired schedule becomes a DELEGATED goal
+    (criteria -> plan -> worker -> verified outcome), not a bare task row
+    that nothing ever executes. Owner-supplied criteria may be stored in the
+    schedule's meta {"criteria": [...]}; otherwise they are derived and the
+    usual honesty rules apply (vague goal -> BLOCKED, nothing runs).
+    Returns "goal:<id>:<status>" for the fire history. Raises when no runner
+    is configured (the fire is recorded as failed, never as done)."""
+    runner = _runner
+    if runner is None:
+        raise RuntimeError("goal runner is not configured")
+    try:
+        meta = json.loads(row.get("meta_json") or "{}")
+    except Exception:
+        meta = {}
+    criteria = meta.get("criteria") if isinstance(meta, dict) else None
+    run = runner.delegate(str(row.get("goal") or ""), criteria or None)
+    if runner._notify is not None:
+        try:
+            runner._notify(f"SYS: Scheduled '{_clip(row.get('name') or row.get('goal'), 40)}' "
+                           f"started as goal #{run.id} ({run.status}).")
+        except Exception:
+            pass
+    return f"goal:{run.id}:{run.status}"
 
 
 def get_runner() -> Optional[GoalRunner]:

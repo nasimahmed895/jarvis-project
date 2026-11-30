@@ -42,6 +42,11 @@ _log = get_logger(__name__)
 
 _TICK_SECS = 15.0
 
+# Safety floors for unattended work on an 8 GB machine with metered APIs
+# (Phase 1 / P1.2). Enforced on add; existing rows are not rewritten.
+MIN_INTERVAL_S = 300.0          # nothing fires more often than every 5 minutes
+MAX_SCHEDULES = 50              # enabled + disabled rows
+
 _KINDS = {"cron", "interval", "date"}
 
 
@@ -122,13 +127,26 @@ class Scheduler:
     def __init__(self, db_path: Path | str,
                  create_task_fn: Callable[[str, Optional[str]], int] | None = None,
                  tick_secs: float = _TICK_SECS,
-                 clock: Callable[[], float] | None = None):
+                 clock: Callable[[], float] | None = None,
+                 fire_fn: Callable[[dict, str], object] | None = None,
+                 enforce_limits: bool = False):
+        """`create_task_fn` (legacy) inserts a bare task row per fire.
+        `fire_fn(row, slot_key)` replaces it when given: the app passes a
+        hook that DELEGATES the goal (plan -> worker -> verified outcome).
+        Every fire is claimed once per slot in `schedule_fires`, so a crash
+        or restart can never run the same slot twice. `enforce_limits`
+        turns on MIN_INTERVAL_S / MAX_SCHEDULES (the app and the tool use it;
+        legacy tests do not)."""
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._tick_secs = tick_secs
         self._clock = clock or time.time
         self._create_task = create_task_fn or _default_create_task
+        self._fire_fn = fire_fn
+        self._enforce = bool(enforce_limits)
+        self._thread: Optional[threading.Thread] = None
+        self._tstop = threading.Event()
         self._conn = sqlite3.connect(
             str(self._path), check_same_thread=False,
             detect_types=sqlite3.PARSE_DECLTYPES,
@@ -156,6 +174,18 @@ class Scheduler:
             );
             CREATE INDEX IF NOT EXISTS idx_schedule_due
                 ON schedules(enabled, next_run_at);
+            CREATE TABLE IF NOT EXISTS schedule_fires (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_id  INTEGER NOT NULL,
+                slot_key     TEXT    NOT NULL UNIQUE,
+                status       TEXT    NOT NULL,   -- claimed|dispatched|failed|skipped
+                ref          TEXT    DEFAULT NULL,
+                detail       TEXT    NOT NULL DEFAULT '',
+                created_at   REAL    NOT NULL,
+                updated_at   REAL    NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_fires_schedule
+                ON schedule_fires(schedule_id, created_at);
         """)
         self._conn.commit()
 
@@ -166,6 +196,11 @@ class Scheduler:
         now = now if now is not None else self._clock()
         next_run = next_cron_after(cron_expr,
                                    _dt.datetime.fromtimestamp(now)).timestamp()
+        if self._enforce:
+            gap = cron_min_gap_s(cron_expr, now)
+            if gap < MIN_INTERVAL_S:
+                raise ValueError(f"cron {cron_expr!r} fires every {gap/60:.0f} min; "
+                                 f"the minimum is {MIN_INTERVAL_S/60:.0f} min")
         return self._insert("cron", name, goal, meta, now, next_run,
                             cron_expr=cron_expr)
 
@@ -175,6 +210,8 @@ class Scheduler:
                      now: float | None = None) -> int:
         if interval_s <= 0:
             raise ValueError("interval_s must be positive")
+        if self._enforce and interval_s < MIN_INTERVAL_S:
+            raise ValueError(f"interval must be at least {MIN_INTERVAL_S/60:.0f} minutes")
         now = now if now is not None else self._clock()
         next_run = start_at if start_at is not None else now + interval_s
         return self._insert("interval", name, goal, meta, now, next_run,
@@ -237,6 +274,28 @@ class Scheduler:
         # mid-tick leaves `last_run_at` unchanged.
         slot_iso = _dt.datetime.fromtimestamp(row["next_run_at"]).isoformat(timespec="minutes")
         key = f"schedule:{row['id']}:{slot_iso}"
+        if self._fire_fn is not None:
+            if _killswitch_active():
+                # Leave the row due: it fires (once) after the owner resets.
+                return False
+            if not self._claim(row["id"], key, now):
+                # This slot was already claimed (crash/restart between claim
+                # and advance): advance without firing it again.
+                self._advance_row(row, now)
+                return False
+            try:
+                ref = self._fire_fn(dict(row), key)
+                self._mark(key, "dispatched", ref=ref)
+            except Exception as e:
+                self._mark(key, "failed", detail=f"{type(e).__name__}: {str(e)[:200]}")
+                _log.error("schedule_fire_failed", extra={
+                    "schedule_id": row["id"], "err": str(e),
+                })
+            self._advance_row(row, now)
+            _log.info("schedule_fired", extra={
+                "schedule_id": row["id"], "sched_name": row["name"], "goal": goal[:80],
+            })
+            return True
         try:
             self._create_task(goal, key)
         except Exception as e:
@@ -263,6 +322,79 @@ class Scheduler:
         _log.info("schedule_fired", extra={
             "schedule_id": row["id"], "sched_name": row["name"], "goal": goal[:80],
         })
+        return True
+
+    def _advance_row(self, row: dict, now: float) -> None:
+        next_run = self._advance(row, now)
+        with self._lock:
+            if next_run is None:
+                self._conn.execute(
+                    "UPDATE schedules SET enabled=0, last_run_at=? WHERE id=?",
+                    (now, row["id"]))
+            else:
+                self._conn.execute(
+                    "UPDATE schedules SET last_run_at=?, next_run_at=? WHERE id=?",
+                    (now, next_run, row["id"]))
+            self._conn.commit()
+
+    def _claim(self, schedule_id: int, key: str, now: float) -> bool:
+        with self._lock:
+            try:
+                self._conn.execute(
+                    "INSERT INTO schedule_fires(schedule_id, slot_key, status, "
+                    "created_at, updated_at) VALUES(?, ?, 'claimed', ?, ?)",
+                    (schedule_id, key, now, now))
+                self._conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def _mark(self, key: str, status: str, *, ref=None, detail: str = "") -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE schedule_fires SET status=?, ref=?, detail=?, updated_at=? "
+                "WHERE slot_key=?",
+                (status, None if ref is None else str(ref), detail[:500], self._clock(), key))
+            self._conn.commit()
+
+    def history(self, schedule_id: int | None = None, limit: int = 20) -> list[dict]:
+        with self._lock:
+            if schedule_id is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM schedule_fires ORDER BY id DESC LIMIT ?",
+                    (int(limit),)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM schedule_fires WHERE schedule_id=? "
+                    "ORDER BY id DESC LIMIT ?", (int(schedule_id), int(limit))).fetchall()
+            return [dict(r) for r in rows]
+
+    # ── background thread (one per process; independent of Live sessions) ──
+
+    def start_background(self) -> bool:
+        """Tick on a daemon thread. Idempotent: never a second thread."""
+        if self._thread is not None and self._thread.is_alive():
+            return False
+        self._tstop.clear()
+        self._thread = threading.Thread(target=self._thread_loop, daemon=True,
+                                        name="scheduler")
+        self._thread.start()
+        return True
+
+    def _thread_loop(self) -> None:
+        while not self._tstop.is_set():
+            try:
+                self.tick()
+            except Exception as e:
+                _log.error("scheduler_tick_err", extra={"err": str(e)})
+            self._tstop.wait(self._tick_secs)
+
+    def stop_background(self, timeout: float = 5.0) -> bool:
+        self._tstop.set()
+        t = self._thread
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout)
+            return not t.is_alive()
         return True
 
     def _advance(self, row: dict, now: float) -> float | None:
@@ -309,6 +441,10 @@ class Scheduler:
         if not goal.strip():
             raise ValueError("goal cannot be blank")
         with self._lock:
+            if self._enforce:
+                n = self._conn.execute("SELECT COUNT(*) FROM schedules").fetchone()[0]
+                if n >= MAX_SCHEDULES:
+                    raise ValueError(f"at most {MAX_SCHEDULES} schedules; remove one first")
             cur = self._conn.execute(
                 "INSERT INTO schedules(name, kind, cron_expr, interval_s, "
                 "run_at, goal, meta_json, enabled, next_run_at, created_at) "
@@ -322,3 +458,58 @@ class Scheduler:
 
 def _default_create_task(goal: str, idempotency_key: str | None) -> int:
     return _tasks.create_task(goal, idempotency_key=idempotency_key)
+
+
+def _killswitch_active() -> bool:
+    try:
+        from core import killswitch
+        return bool(killswitch.is_active())
+    except Exception:
+        return False
+
+
+def cron_min_gap_s(expr: str, now: float, samples: int = 24) -> float:
+    """Smallest gap between consecutive fires over the next `samples` fires."""
+    t = _dt.datetime.fromtimestamp(now)
+    prev = next_cron_after(expr, t)
+    gap = float("inf")
+    for _ in range(samples):
+        nxt = next_cron_after(expr, prev)
+        gap = min(gap, (nxt - prev).total_seconds())
+        prev = nxt
+    return gap
+
+
+# ── process-wide instance (main.py) ──────────────────────────────────────────
+_instance: Optional[Scheduler] = None
+_instance_lock = threading.Lock()
+
+
+def ensure_scheduler(db_path: Path | str, **kwargs) -> Scheduler:
+    """THE scheduler for this process, created on first call. Later calls
+    (e.g. a Live reconnect) return the same instance - never a second tick
+    thread firing the same schedules."""
+    global _instance
+    with _instance_lock:
+        if _instance is None:
+            _instance = Scheduler(db_path, **kwargs)
+        return _instance
+
+
+def get_scheduler() -> Optional[Scheduler]:
+    return _instance
+
+
+def list_schedules() -> list[dict]:
+    """Used by core.risk; [] when no scheduler runs in this process."""
+    s = _instance
+    return s.list() if s is not None else []
+
+
+def reset_scheduler() -> None:
+    """Tests only."""
+    global _instance
+    with _instance_lock:
+        old, _instance = _instance, None
+    if old is not None:
+        old.stop_background(2.0)

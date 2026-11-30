@@ -3191,6 +3191,20 @@ class JarvisLive:
                         self._worker.add_terminal_listener(_gr.on_task_terminal)
                         _gr.start_reconcile()   # single-flight: never a second sweep thread
                         startup_status.record("goal_runner", startup_status.OK)
+                        # Scheduler (P1.2): ONE per process, on its own thread,
+                        # started once the goal runner exists; a fired
+                        # schedule is delegated as a goal. Reconnects reuse it.
+                        try:
+                            from core import scheduler as _sched_mod
+                            _sched = _sched_mod.ensure_scheduler(
+                                BASE_DIR / "memory" / "schedules.sqlite",
+                                fire_fn=goal_runner.scheduled_fire,
+                                enforce_limits=True)
+                            _sched.start_background()
+                            startup_status.record("scheduler", startup_status.OK)
+                        except Exception as _sc_err:
+                            print(f"[Scheduler] disabled: {_sc_err}")
+                            startup_status.record_exception("scheduler", _sc_err)
                     except Exception as _gr_err:
                         print(f"[GoalRunner] disabled: {_gr_err}")
                         startup_status.record_exception("goal_runner", _gr_err)
@@ -3443,6 +3457,8 @@ def _shutdown_subsystems(jarvis) -> None:
     try:
         from core.goal_runner import shutdown as _gr_shutdown
         steps.append(("goal_runner", lambda: _gr_shutdown(3.0)))
+        from core.scheduler import get_scheduler as _get_sched
+        steps.append(("scheduler", lambda: _get_sched() and _get_sched().stop_background(3.0)))
     except Exception as e:
         log.error("shutdown: goal_runner import failed: %s", type(e).__name__)
     for name, fn in steps:

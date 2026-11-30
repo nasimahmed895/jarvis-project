@@ -100,6 +100,11 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
         # LVL2: add_contact, update_contact, set_tier, log, add_follow_up,
         # resolve — and anything unknown.
     },
+    # schedule: creating/changing a schedule is LVL2 (recoverable: remove it);
+    # every fired goal's own steps are still gated individually, unattended.
+    "schedule": {
+        1: frozenset({"list", "history"}),
+    },
     "goal": {
         1: frozenset({"status", "report", "list"}),
         # LVL2: delegate (starts a plan; the plan's own gated steps are
