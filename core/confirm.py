@@ -322,6 +322,64 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
                      name=f"confirm-{p.key}").start()
 
 
+def revoke_approvals(approval_ids, reason: str = "cancelled") -> list:
+    """Withdraw approvals whose action must no longer run (its task was
+    cancelled). Rows are expired in the durable queue, so a late HUD click is
+    recorded as invalid and the stored action is never executed; if one of
+    them is the banner currently on screen it is taken down. Returns the ids
+    that were actually revoked."""
+    global _pending
+    ids = [i for i in (approval_ids or ()) if i is not None]
+    if not ids:
+        return []
+    revoked: list = []
+    q = _q()
+    if q is not None:
+        for aid in ids:
+            try:
+                if q.revoke(aid):
+                    revoked.append(aid)
+            except Exception as e:
+                _log(f"ERR: approval revoke failed — {e}")
+    with _lock:
+        p = _pending
+        hit = p is not None and p.approval_id in ids
+        if hit:
+            _pending = None
+    if hit:
+        if _hide_cb:
+            try:
+                _hide_cb()
+            except Exception:
+                pass
+        _log(f"SYS: Confirmation withdrawn ({reason}) — {p.title}")
+        _emit(p, "expired", approved=False, reason=f"approval withdrawn: {reason}")
+    return revoked
+
+
+def _on_task_cancelled(task_id: int, step_ids) -> None:
+    """core.tasks cancel hook: withdraw every approval parked on the task."""
+    q = _q()
+    if q is None:
+        return
+    aids = []
+    for sid in step_ids or ():
+        try:
+            row = q.for_step(sid)
+        except Exception:
+            row = None
+        if row is not None:
+            aids.append(row["id"])
+    revoke_approvals(aids, reason=f"task #{task_id} cancelled")
+
+
+try:                                   # never let wiring break an import
+    from core import tasks as _tasks_mod
+    _tasks_mod.add_cancel_hook(_on_task_cancelled)
+except Exception:                      # pragma: no cover
+    pass
+
+
 def is_bound() -> bool:
     """True once the HUD has wired this module. Callers can use it to skip
     the gate in headless or test contexts rather than refusing outright."""

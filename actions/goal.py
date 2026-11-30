@@ -121,8 +121,30 @@ def _do_list(r, parameters: dict) -> str:
         for g in runs)
 
 
+def _do_cancel(r, parameters: dict) -> str:
+    rid = _run_id(parameters)
+    if rid is None:
+        return "goal cancel: provide a positive integer 'id'."
+    before = r.get(rid)
+    if before is None:
+        return f"No goal run #{rid}."
+    was_open = before.status in ("accepted", "planning", "executing", "verifying")
+    run = r.cancel(rid)
+    if run is None:
+        return f"No goal run #{rid}."
+    if not was_open:
+        return (f"Goal #{rid} was already finished ({run.status}); nothing to cancel. "
+                f"See goal report {rid}.")
+    if run.status == "cancelled":
+        return (f"Goal #{rid} CANCELLED. Running steps were stopped and any pending "
+                f"approvals withdrawn. A tool already mid-call cannot be interrupted, so "
+                f"check goal report {rid} for what was actually achieved before the cancel.")
+    return (f"Goal #{rid}: cancel requested but the run is still {run.status}; "
+            f"check goal status {rid}.")
+
+
 _ACTIONS = {"delegate": _do_delegate, "status": _do_status,
-            "report": _do_report, "list": _do_list}
+            "report": _do_report, "list": _do_list, "cancel": _do_cancel}
 
 
 def goal(parameters: dict, player=None, speak=None) -> str:
@@ -131,7 +153,7 @@ def goal(parameters: dict, player=None, speak=None) -> str:
     action = str(params.get("action") or "").strip().lower()
     fn = _ACTIONS.get(action)
     if fn is None:
-        return f"goal: unknown action {action!r}. Actions: delegate | status | report | list"
+        return f"goal: unknown action {action!r}. Actions: delegate | status | report | list | cancel"
     r = _runner()
     if r is None:
         return _NOT_CONFIGURED
@@ -156,19 +178,21 @@ TOOL = {
         "reported as exactly that, with what is missing. If the owner has measurable "
         "success conditions pass them as 'criteria'; if no usable criteria exist the "
         "goal is BLOCKED and you must ask the owner what 'done' means. Use 'status' "
-        "for progress, 'report' for the evidence report, 'list' for recent goals."
+        "for progress, 'report' for the evidence report, 'list' for recent goals, "
+        "'cancel' (with id) when the owner tells you to stop a goal: it stops running "
+        "steps, withdraws pending approvals and closes the goal as CANCELLED."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action":   {"type": "STRING", "description": "delegate | status | report | list"},
+            "action":   {"type": "STRING", "description": "delegate | status | report | list | cancel"},
             "goal":     {"type": "STRING", "description": "For delegate: the outcome the owner wants, in plain language."},
             "criteria": {"type": "STRING", "description": (
                 "For delegate, optional: JSON list of acceptance criteria the owner stated, "
                 "e.g. [{\"text\": \"File ~/q3.csv exists\", \"kind\": \"deterministic\", "
                 "\"spec\": {\"kind\": \"file_exists\", \"path\": \"/Users/me/q3.csv\"}}] "
                 "or plain strings (checked by an independent model).")},
-            "id":       {"type": "INTEGER", "description": "Goal run id for status / report."},
+            "id":       {"type": "INTEGER", "description": "Goal run id for status / report / cancel."},
         },
         "required": ["action"],
     },

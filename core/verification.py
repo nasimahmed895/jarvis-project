@@ -208,7 +208,8 @@ def verify_judged(c: Criterion, observations: str, router, executor_provider: Op
 def verify_goal(run, executor_provider: Optional[str] = None, router=None, *,
                 observations: "str | Sequence[str]" = "", context: Optional[dict] = None,
                 allow_single_provider: bool = False, min_confidence: float = MIN_CONFIDENCE,
-                store=None, clock=time.time) -> VerificationOutcome:
+                store=None, clock=time.time,
+                status_override: Optional[str] = None) -> VerificationOutcome:
     """Verify every criterion of `run` (a goal_store.GoalRun) and derive its
     status from the evidence. With `store`, results and status are persisted
     (a "completed" the store would refuse can never be written)."""
@@ -234,6 +235,10 @@ def verify_goal(run, executor_provider: Optional[str] = None, router=None, *,
                         else "; owner allowed self-verification"))
     status = derive_status(run.criteria, results, blockers=getattr(run, "blockers", ()),
                            capped=capped)
+    if status_override:
+        # e.g. "cancelled": the evidence is still recorded and shown, but the
+        # owner stopped the run, so it is never reported as completed.
+        status = status_override
     if store is not None:
         for cid, res in results.items():
             store.record_result(run.id, cid, res)
@@ -250,6 +255,7 @@ LABELS = {
     "completed": "COMPLETED",
     "partial": "PARTIALLY COMPLETED",
     "blocked": "BLOCKED",
+    "cancelled": "CANCELLED",
     "failed": "ATTEMPTED",
     "executing": "ATTEMPTED",
     "verifying": "ATTEMPTED",

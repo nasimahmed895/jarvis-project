@@ -135,7 +135,8 @@ class GoalStore:
                 raise GoalStoreError(
                     "cannot mark completed: every required criterion must be "
                     "verified with evidence")
-            done = self.clock() if status in ("completed", "partial", "failed", "blocked") else None
+            done = self.clock() if status in ("completed", "partial", "failed", "blocked",
+                                              "cancelled") else None
             self._update(run_id, status=status, completed_at=done)
             return self._require(run_id)
 

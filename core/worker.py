@@ -122,6 +122,8 @@ class TaskWorker:
         # fallback heartbeat when nothing fired.
         self._nudge = asyncio.Event()
         self._inflight: dict[int, asyncio.Task] = {}
+        self._dispatch_at: dict[int, float] = {}      # step id -> wall time dispatched
+        self._inflight_task: dict[int, int] = {}      # step id -> task id
         # Terminal-task listeners (task_id, status) - e.g. the goal runner.
         self._terminal_listeners: list[Callable[[int, str], None]] = []
         self._listener_futures: list[Any] = []
@@ -189,6 +191,9 @@ class TaskWorker:
             except RuntimeError:
                 pass   # loop already closed
         _tasks.subscribe(_wake)
+        # Owner cancellations (agent tool, dashboard stop, goal cancel) stop
+        # in-flight work and close the owning goal straight away.
+        _tasks.add_cancel_hook(self._on_task_cancelled)
         # Hear about HUD approve/deny/timeout so awaiting steps resolve.
         _confirm.add_outcome_listener(self.on_confirm_outcome)
         self._rehydrate()
@@ -208,6 +213,7 @@ class TaskWorker:
                 self._nudge.clear()
         finally:
             _tasks.unsubscribe(_wake)
+            _tasks.remove_cancel_hook(self._on_task_cancelled)
             _confirm.remove_outcome_listener(self.on_confirm_outcome)
             self._loop = None
             for t in list(self._inflight.values()):
@@ -246,6 +252,8 @@ class TaskWorker:
             t = self._inflight[sid]
             if t.done():
                 self._inflight.pop(sid, None)
+                self._dispatch_at.pop(sid, None)
+                self._inflight_task.pop(sid, None)
                 # Any uncaught exception is already stored by _run_step; log
                 # anything that slipped past.
                 try:
@@ -272,6 +280,8 @@ class TaskWorker:
             if parent and parent["status"] == "planned":
                 _tasks.set_task_status(step["task_id"], "running")
                 self._notify(f"SYS: Task #{step['task_id']} started — {parent['goal'][:60]}")
+            self._dispatch_at[step["id"]] = time.time()
+            self._inflight_task[step["id"]] = step["task_id"]
             self._inflight[step["id"]] = asyncio.create_task(self._run_step(step))
 
     async def _run_step(self, step: dict) -> None:
@@ -337,6 +347,13 @@ class TaskWorker:
                     # Park the step; no verify, no repair, no replan.
                     self._park_awaiting(step, result, dispatched_at)
                     return
+                cur = _tasks.get_step(sid)
+                if cur is not None and cur["status"] == "cancelled":
+                    # Cancelled while the tool was running: its output is not
+                    # recorded as an outcome and never marks the step done.
+                    _journal.write("step_result_discarded", step_id=sid,
+                                   tool=tool, reason="cancelled")
+                    return
                 ok, why = _verify(verify or None, result, tool, args,
                                   pre_url=pre_url)
                 if ok:
@@ -369,6 +386,49 @@ class TaskWorker:
             raise
         finally:
             self._maybe_finalise_task(task_id)
+
+    # ── owner cancellation ───────────────────────────────────────────────────
+    def _on_task_cancelled(self, task_id: int, step_ids: list) -> None:
+        """core.tasks cancel hook (any thread), called AFTER the DB rows were
+        marked cancelled. Stops what is in flight, withdraws approvals that were
+        raised by this task's running dispatches but not linked yet, and fires
+        the terminal listeners so the owning goal is verified and closed now,
+        not at the next restart."""
+        mine = [sid for sid, tid in list(self._inflight_task.items())
+                if tid == task_id]
+        # Approvals raised mid-dispatch that are not yet bound to a step.
+        for sid in mine:
+            try:
+                step = _tasks.get_step(sid)
+                at = self._dispatch_at.get(sid)
+                if step is not None and at is not None:
+                    aid = self._link_approval(step, at)
+                    if aid is not None:
+                        _confirm.revoke_approvals([aid], reason=f"task #{task_id} cancelled")
+            except Exception as e:
+                print(f"[Worker] cancel: approval revoke failed: {e}")
+        for sid in step_ids or []:
+            self._await_deadline.pop(sid, None)
+        _journal.write("task_cancelled", task_id=task_id, steps=list(step_ids or []))
+
+        def _stop_and_announce() -> None:
+            for sid in mine:
+                t = self._inflight.get(sid)
+                if t is not None and not t.done():
+                    t.cancel()
+            task = _tasks.get_task(task_id)
+            goal = task["goal"] if task else ""
+            self._notify(f"SYS: Task #{task_id} cancelled — {goal[:60]}")
+            self._enqueue_terminal(task_id, "cancelled", goal)
+
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(_stop_and_announce)
+                return
+            except RuntimeError:
+                pass
+        _stop_and_announce()
 
     # ── approval-gated steps ────────────────────────────────────────────────
     def _queue(self):
@@ -677,6 +737,9 @@ class TaskWorker:
         statuses = {s["status"] for s in steps}
         if statuses & {"planned", "ready", "running", "awaiting_user"}:
             return
+        t0 = _tasks.get_task(task_id)
+        if t0 and t0["status"] == "cancelled":
+            return      # owner cancelled: already announced by the cancel hook
         # Everything is terminal. Decide the task's final state.
         if "failed" in statuses:
             _tasks.set_task_status(task_id, "failed")
@@ -684,7 +747,9 @@ class TaskWorker:
             if t:
                 self._notify(f"SYS: Task #{task_id} failed — {t['goal'][:60]}")
                 self._enqueue_terminal(task_id, "failed", t["goal"])
-        elif "cancelled" in statuses and "done" not in statuses:
+        elif "cancelled" in statuses:
+            # Some steps ran, the rest were cancelled: the task did NOT finish.
+            # (It used to be reported "done" whenever any step had succeeded.)
             _tasks.set_task_status(task_id, "cancelled")
             t = _tasks.get_task(task_id)
             if t:

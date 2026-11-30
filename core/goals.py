@@ -50,7 +50,7 @@ MAX_TEXT_CHARS = 300
 
 RESULT_STATUSES = ("verified", "failed", "unverified")
 RUN_STATUSES = ("accepted", "planning", "executing", "verifying",
-                "completed", "partial", "blocked", "failed")
+                "completed", "partial", "blocked", "failed", "cancelled")
 CRITERIA_SOURCES = ("model", "manual", "manual_required")
 
 

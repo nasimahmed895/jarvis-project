@@ -77,6 +77,27 @@ def _notify_subscribers() -> None:
         except Exception as e:
             print(f"[tasks] subscriber error: {e}")
 
+# Cancel hooks: called as hook(task_id, step_ids) AFTER a cancellation is
+# committed, where step_ids are the steps that were still active (planned /
+# ready / running / awaiting_user). They revoke pending approvals, stop
+# in-flight dispatches and tell the goal engine - see cancel_task().
+_CANCEL_HOOKS: list = []
+
+
+def add_cancel_hook(cb) -> None:
+    with _DB_LOCK:
+        if cb not in _CANCEL_HOOKS:
+            _CANCEL_HOOKS.append(cb)
+
+
+def remove_cancel_hook(cb) -> None:
+    with _DB_LOCK:
+        try:
+            _CANCEL_HOOKS.remove(cb)
+        except ValueError:
+            pass
+
+
 PRIORITY_MIN = 0          # urgent
 PRIORITY_MAX = 9          # background
 DEFAULT_PRIORITY = 5
@@ -301,10 +322,20 @@ def record_completed(goal: str, tool: str, args: dict | None, *,
 def set_task_status(task_id: int, status: str, result: str | None = None) -> None:
     if status not in TASK_STATUSES:
         raise ValueError(f"unknown task status: {status}")
+    if status == "cancelled":
+        # One cancellation path: steps, approvals, in-flight work and goals
+        # are all handled by cancel_task().
+        cancel_task(task_id)
+        if result is not None:
+            with _DB_LOCK:
+                _DB.execute("UPDATE tasks SET result=? WHERE id=?", (result, task_id))
+                _DB.commit()
+        return
     with _DB_LOCK:
+        # "cancelled" is terminal: a late done/failed write cannot undo it.
         _DB.execute(
             "UPDATE tasks SET status=?, updated_at=?, "
-            "result=COALESCE(?, result) WHERE id=?",
+            "result=COALESCE(?, result) WHERE id=? AND status!='cancelled'",
             (status, _now(), result, task_id),
         )
         _DB.commit()
@@ -385,7 +416,10 @@ def set_step_status(step_id: int, status: str,
                 cols.append("duration_s=?")
                 vals.append(max(0.0, now - float(row["started_at"])))
         vals.append(step_id)
-        _DB.execute(f"UPDATE steps SET {', '.join(cols)} WHERE id=?", vals)
+        # "cancelled" is terminal: a dispatch that outlives its cancellation
+        # must not turn the step back into done/failed.
+        guard = "" if status == "cancelled" else " AND status!='cancelled'"
+        _DB.execute(f"UPDATE steps SET {', '.join(cols)} WHERE id=?{guard}", vals)
         _DB.commit()
     _notify_subscribers()
 
@@ -445,8 +479,24 @@ def ready_steps(task_id: int | None = None, limit: int = 32) -> list[dict]:
         return [_hydrate_step(r) for r in rows]
 
 
-def cancel_task(task_id: int) -> None:
+def cancel_task(task_id: int) -> bool:
+    """Cancel a task and everything still active in it. Returns True when this
+    call changed anything.
+
+    * Idempotent: a task that already finished (done / failed / cancelled) is
+      left exactly as it is - cancelling can never rewrite history.
+    * "cancelled" is sticky for steps (see set_step_status): a dispatch that is
+      still running when the owner cancels cannot flip its step back to done.
+    * Registered cancel hooks run after the commit (outside the DB lock) so the
+      worker can stop in-flight work, approvals can be revoked and the goal
+      engine can close the owning run immediately."""
     with _DB_LOCK:
+        row = _DB.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None or row["status"] in ("done", "failed", "cancelled"):
+            return False
+        active = [r["id"] for r in _DB.execute(
+            "SELECT id FROM steps WHERE task_id=? AND status IN "
+            "('planned','ready','running','awaiting_user')", (task_id,)).fetchall()]
         _DB.execute(
             "UPDATE steps SET status='cancelled', finished_at=? "
             "WHERE task_id=? AND status IN ('planned','ready','running','awaiting_user')",
@@ -457,7 +507,14 @@ def cancel_task(task_id: int) -> None:
             (_now(), task_id),
         )
         _DB.commit()
+        hooks = list(_CANCEL_HOOKS)
+    for hook in hooks:
+        try:
+            hook(task_id, list(active))
+        except Exception as e:
+            print(f"[tasks] cancel hook error: {e}")
     _notify_subscribers()
+    return True
 
 
 def cancel_pending_steps(task_id: int, except_ids: Iterable[int] | None = None) -> int:

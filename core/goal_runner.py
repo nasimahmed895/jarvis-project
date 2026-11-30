@@ -40,6 +40,7 @@ import asyncio
 import functools
 import re
 import threading
+import time
 from typing import Any, Callable, Iterable, Optional
 
 from core import goals as _goals
@@ -192,6 +193,49 @@ class GoalRunner:
         return await loop.run_in_executor(
             None, functools.partial(self.delegate, goal, criteria, **kw))
 
+    # ------------------------------------------------------------- cancel
+    CANCEL_WAIT_SECONDS = 20.0
+
+    def cancel(self, run_id: int, *, wait: Optional[float] = None) -> Optional[GoalRun]:
+        """Owner cancels a goal. In-flight steps are stopped, pending approvals
+        withdrawn (core.tasks cancel hooks), and the run is verified and closed
+        as "cancelled" immediately - no restart needed. Idempotent: a run that
+        is already closed is returned unchanged. None when the id is unknown.
+
+        Evidence of what was actually achieved before the cancel stays in the
+        report; a cancelled run can never be reported as completed."""
+        run = self.store.get(int(run_id))
+        if run is None:
+            return None
+        if run.status not in OPEN_STATUSES:
+            return run
+        if not run.task_ids:
+            with self._lock:
+                fresh = self.store.get(run.id)
+                if fresh is not None and fresh.status in OPEN_STATUSES and not fresh.task_ids:
+                    self.store.add_note(run.id, "cancelled by the owner before any task was created; "
+                                                "nothing was executed")
+                    return self.store.set_status(run.id, "cancelled")
+            run = self.store.get(run.id) or run
+            if run.status not in OPEN_STATUSES:
+                return run
+        task_id = run.task_ids[-1]
+        try:
+            _tasks.cancel_task(task_id)          # hooks: stop work, revoke approvals
+        except Exception as exc:
+            _log.error("goal run %s: cancelling task %s failed: %s", run.id, task_id, exc)
+            self.store.add_note(run.id, f"task cancel failed: {type(exc).__name__}: {_clip(exc, 200)}")
+        # The worker's cancel hook also fires the terminal listener; whichever
+        # gets there first finalises, the other is a no-op. Make sure it is closed.
+        self.on_task_terminal(task_id, "cancelled")
+        deadline = time.monotonic() + (self.CANCEL_WAIT_SECONDS if wait is None else wait)
+        while time.monotonic() < deadline:
+            cur = self.store.get(run.id)
+            if cur is None or cur.status not in OPEN_STATUSES:
+                return cur
+            time.sleep(0.05)
+        return self.store.get(run.id)
+
     # ------------------------------------------------------- terminal handling
     def on_task_terminal(self, task_id: int, status: str) -> bool:
         """Verify and close the goal run that owns `task_id`. Returns True when
@@ -221,7 +265,10 @@ class GoalRunner:
         store.set_status(run.id, "verifying")
         run = store.get(run.id)
         text, step_notes = self._collect(task_id, task_status)
-        if task_status != "done":
+        if task_status == "cancelled":
+            store.add_note(run.id, "cancelled by the owner before the task finished; "
+                                   "criteria below show what was actually achieved")
+        elif task_status != "done":
             store.add_note(run.id, f"the task ended as '{task_status}', not 'done'")
         for n in step_notes:
             store.add_note(run.id, n)
@@ -230,7 +277,8 @@ class GoalRunner:
         _verification.verify_goal(
             run, executor_provider=run.executor_provider or self._executor_provider(),
             router=self._router(), observations=text,
-            allow_single_provider=allow, store=store)
+            allow_single_provider=allow, store=store,
+            status_override="cancelled" if task_status == "cancelled" else None)
         final = store.get(run.id)
         self._announce(final)
         return True
@@ -304,7 +352,7 @@ class GoalRunner:
             task = self._task(task_id)
             if task is None:
                 self.store.add_note(run.id, f"task #{task_id} record is missing; verifying from the world only")
-                if self.on_task_terminal(task_id, "cancelled"):
+                if self.on_task_terminal(task_id, "failed"):
                     updated.append(run.id)
                 continue
             if task.get("status") in TERMINAL_TASK_STATUSES:

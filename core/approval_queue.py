@@ -156,6 +156,21 @@ class ApprovalQueue:
         """Force a pending row to 'expired' (e.g. the HUD timed out)."""
         return self._transition(approval_id, "expired", self._now(now))
 
+    def revoke(self, approval_id: int, now: float | None = None) -> bool:
+        """Withdraw an approval that was never spent: pending OR approved but
+        not yet consumed -> expired. A revoked row can no longer be decided or
+        consumed, so the action it guarded can never run. Returns True when a
+        row changed."""
+        t = self._now(now)
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE approvals SET status='expired', "
+                "decided_at=COALESCE(decided_at, ?) "
+                "WHERE id=? AND status IN ('pending','approved')",
+                (t, approval_id))
+            self._db.commit()
+            return cur.rowcount > 0
+
     def _transition(self, approval_id: int, status: str, t: float) -> bool:
         with self._lock:
             cur = self._db.execute(

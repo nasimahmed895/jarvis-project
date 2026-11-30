@@ -155,8 +155,22 @@ def test_failed_task_without_evidence_cannot_complete(rt):
 def test_failed_task_but_proven_criterion_is_completed_on_evidence(rt):
     r, run = start(rt, observations_fn=lambda tid: "")
     rt.target.write_text("x")
-    r.on_task_terminal(run.task_ids[0], "cancelled")
+    r.on_task_terminal(run.task_ids[0], "failed")
     assert rt.store.get(run.id).status == "completed"       # evidence, not task status, decides
+
+
+def test_cancelled_task_is_cancelled_even_if_criteria_hold(rt):
+    """Cycle 2: an owner cancel is never reported as COMPLETED, but the
+    verified evidence is kept in the report."""
+    r, run = start(rt, observations_fn=lambda tid: "")
+    rt.target.write_text("x")
+    r.on_task_terminal(run.task_ids[0], "cancelled")
+    done = rt.store.get(run.id)
+    assert done.status == "cancelled"
+    assert done.results["c1"].status == "verified"
+    rep = r.report(run.id)
+    assert rep.startswith("# CANCELLED:") and "[VERIFIED] c1" in rep
+    assert "COMPLETED" not in rep.replace("PARTIALLY COMPLETED", "")
 
 
 def test_idempotent_and_notifies_once(rt):

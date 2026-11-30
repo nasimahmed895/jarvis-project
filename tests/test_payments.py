@@ -139,6 +139,10 @@ def test_list_filters_by_status():
 # ── Action layer ────────────────────────────────────────────────────────────
 
 def test_action_prepare_and_confirm_flow():
+    """prepare is free; confirm needs the owner's on-screen acceptance (cycle 2:
+    a model-written `confirmed_by` string is no longer proof of anything)."""
+    import time
+    from core import confirm
     _fresh()
     out = pay_action.payment({
         "action": "prepare",
@@ -147,13 +151,33 @@ def test_action_prepare_and_confirm_flow():
     })
     assert "Prepared intent" in out
     intent_id = pay.list_intents()[0]["id"]
-    with mock.patch("core.finance.add_expense"):
-        out = pay_action.payment({
-            "action": "confirm",
-            "id": intent_id,
-            "confirmed_by": "user",
-        })
-    assert "Confirmed" in out
+
+    # headless: refused, intent untouched
+    confirm.bind(show=None, hide=None)
+    confirm._show_cb = None
+    refused = pay_action.payment({"action": "confirm", "id": intent_id,
+                                  "confirmed_by": "user"})
+    assert "Confirmed" not in refused
+    assert pay.get_intent(intent_id)["status"] == "prepared"
+
+    # HUD bound: parks, then runs only after the owner accepts
+    confirm.bind(show=lambda t, d: None, hide=lambda: None)
+    try:
+        with mock.patch("core.finance.add_expense"):
+            pending = pay_action.payment({"action": "confirm", "id": intent_id,
+                                          "confirmed_by": "user"})
+            assert pending.startswith(confirm.PENDING_SENTINEL)
+            assert pay.get_intent(intent_id)["status"] == "prepared"
+            confirm.resolve(True)
+            for _ in range(100):
+                if pay.get_intent(intent_id)["status"] == "confirmed":
+                    break
+                time.sleep(0.02)
+        assert pay.get_intent(intent_id)["status"] == "confirmed"
+    finally:
+        confirm.bind(show=None, hide=None)
+        confirm._show_cb = None
+        confirm._pending = None
 
 
 def test_action_confirm_requires_proof():
