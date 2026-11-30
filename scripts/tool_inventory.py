@@ -87,13 +87,13 @@ def markdown(rows: list[dict]) -> str:
              f"Total tools: **{len(rows)}** "
              f"({sum(r['kind']=='action' for r in rows)} actions, "
              f"{sum(r['kind']=='native' for r in rows)} native).", "",
-             "| Tool | Kind | Module | Verbs (level/decision) | Untrusted src | Out/write | Test files |",
-             "|---|---|---|---|---|---|---|"]
+             "| Tool | Kind | Module | Verbs (level/decision) | Untrusted src | Out/write |",
+             "|---|---|---|---|---|---|"]
     for r in rows:
         vb = ", ".join(f"{v['action'] or '-'}:{v['level']}/{v['decision']}" for v in r["verbs"])
         un = "yes" if any(v["untrusted_source"] for v in r["verbs"]) else ""
         ow = "yes" if any(v["outbound_or_write"] for v in r["verbs"]) else ""
-        lines.append(f"| `{r['name']}` | {r['kind']} | {r['path']} | {vb} | {un} | {ow} | {len(r['tests'])} |")
+        lines.append(f"| `{r['name']}` | {r['kind']} | {r['path']} | {vb} | {un} | {ow} |")
     return "\n".join(lines) + "\n"
 
 
