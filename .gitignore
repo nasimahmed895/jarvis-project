@@ -66,3 +66,7 @@ desktop.ini
 logs/
 downloads/
 screenshots/
+
+# Personal event journal (never commit)
+memory/journal/
+config/.memory_key

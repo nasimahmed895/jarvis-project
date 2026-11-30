@@ -1,0 +1,77 @@
+"""
+Gemini adapter over the `google-genai` SDK. Key: GEMINI_API_KEY only.
+
+This is deliberately separate from core/gemini.py (the live voice-session path,
+which has its own key lookup and ladder). The provider layer is for text chat
+that can be routed to any vendor; it never reads config/api_keys.json.
+The SDK is imported lazily.
+"""
+from __future__ import annotations
+
+import importlib.util
+import time
+from typing import Any, Callable, Optional
+
+from core.providers.base import ProviderAdapter, classify_exception
+from core.providers.types import ChatRequest, ChatResponse
+
+
+class GeminiAdapter(ProviderAdapter):
+    name = "gemini"
+    env_var = "GEMINI_API_KEY"
+    default_model = "gemini-2.5-flash"
+    capabilities = frozenset({"fast", "cheap", "long_context", "vision", "code"})
+    default_prices = {
+        "gemini-2.5-flash": (0.30, 2.50),
+        "gemini-2.5-flash-lite": (0.10, 0.40),
+        "gemini-2.5-pro": (1.25, 10.00),
+    }
+
+    def __init__(self, model: Optional[str] = None, prices=None, env=None,
+                 client_factory: Optional[Callable[[str, float], Any]] = None) -> None:
+        super().__init__(model, prices, env)
+        self._client_factory = client_factory
+
+    def _sdk_available(self) -> bool:
+        return self._client_factory is not None or \
+            importlib.util.find_spec("google.genai") is not None
+
+    def _make_client(self, key: str, timeout: float) -> Any:
+        if self._client_factory is not None:
+            return self._client_factory(key, timeout)
+        from google import genai  # lazy: heavy import
+        from google.genai import types as gt
+        return genai.Client(api_key=key,
+                            http_options=gt.HttpOptions(timeout=int(timeout * 1000)))
+
+    def _build_call(self, req: ChatRequest) -> tuple:
+        """Return (contents, config) as plain dicts, which the SDK accepts."""
+        contents = [{"role": "model" if m.role == "assistant" else "user",
+                     "parts": [{"text": m.content}]} for m in req.messages]
+        config: dict = {"max_output_tokens": req.max_tokens,
+                        "temperature": req.temperature}
+        if req.system:
+            config["system_instruction"] = req.system
+        if req.json_mode:
+            config["response_mime_type"] = "application/json"
+        return contents, config
+
+    def chat(self, req: ChatRequest, timeout: float) -> ChatResponse:
+        key = self._require_key()
+        contents, config = self._build_call(req)
+        t0 = time.monotonic()
+        try:
+            client = self._make_client(key, timeout)
+            resp = client.models.generate_content(
+                model=self.model, contents=contents, config=config)
+            text = resp.text or ""
+        except Exception as exc:  # noqa: BLE001
+            raise classify_exception(exc, self.name) from None
+        latency = (time.monotonic() - t0) * 1000
+        usage = getattr(resp, "usage_metadata", None)
+        out_tok = getattr(usage, "candidates_token_count", None)
+        thoughts = getattr(usage, "thoughts_token_count", None)
+        if isinstance(thoughts, int):   # thinking tokens are billed as output
+            out_tok = (out_tok if isinstance(out_tok, int) else 0) + thoughts
+        return self._finish(text, self.model, latency,
+                            getattr(usage, "prompt_token_count", None), out_tok, req)
