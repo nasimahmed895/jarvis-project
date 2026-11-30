@@ -17,6 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from core.refusal import refused as _refused
 
 
 _DEFAULT_TIMEOUT = 15.0
@@ -68,7 +69,7 @@ def python_exec(
     # Trust mode does NOT bypass this gate (cycle 2). FAILS CLOSED when no HUD
     # is bound.
     if _confirm is None or not _confirm.is_bound():
-        return ("python_exec refused: no confirmation interface is "
+        return _refused("python_exec refused: no confirmation interface is "
                 "available, so the code was not run.")
     def _run_confirmed() -> str:
         return _run(code, timeout)

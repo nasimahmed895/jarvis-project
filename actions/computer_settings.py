@@ -23,6 +23,7 @@ except ImportError:
 
 from core import confirm
 from core.undo import push_undo
+from core.refusal import refused as _refused
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -821,7 +822,7 @@ def computer_settings(
         if func is None:
             return f"Unknown action: '{raw_action}'."
         if confirm.pending_title():
-            return ("There is already a confirmation waiting on screen. "
+            return _refused("There is already a confirmation waiting on screen. "
                     "Ask the user to answer that one first.")
         return confirm.request(
             key=action, title=title, detail=detail,

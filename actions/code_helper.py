@@ -65,7 +65,8 @@ def _resolve_save_path(output_path: str, language: str) -> Path:
         # credential dirs, or files the OS/shell/Python auto-execute.
         from actions.file_controller import _is_protected_path
         if _is_protected_path(p.resolve()):
-            raise PermissionError(f"refusing to write to protected path {p}")
+            from core.refusal import RefusedError
+            raise RefusedError(f"refusing to write to protected path {p}")
         return p
     ext = ext_map.get((language or "python").lower(), ".py")
     return DESKTOP / f"jarvis_code{ext}"

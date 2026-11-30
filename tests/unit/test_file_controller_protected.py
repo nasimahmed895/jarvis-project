@@ -55,7 +55,7 @@ def test_delete_move_write_read_all_refuse_a_finance_store(open_home, monkeypatc
                 fc.move_file(str(store), destination=str(open_home)),
                 fc.rename_file(str(store), new_name="x.sqlite"),
                 fc.copy_file(str(store), destination=str(open_home))):
-        assert out.startswith("Access denied"), out
+        assert out.startswith("[REFUSED] Access denied"), out
     assert store.read_bytes() == before            # untouched, not trashed, not moved
 
 

@@ -19,12 +19,12 @@ from core.providers.redact import redact
 from core.providers.router import ProviderRouter, build_default_router
 from core.providers.store import ConversationStore
 from core.providers.types import (
-    AuthError, BadRequestError, BudgetExceeded, ChatRequest, ChatResponse, Message,
+    AuthError, BadRequestError, BudgetExceeded, ContentRefusedError, ChatRequest, ChatResponse, Message,
     ProviderError, RateLimitError, UnavailableError, Verdict,
 )
 
 __all__ = [
-    "AnthropicAdapter", "AuthError", "BadRequestError", "BudgetExceeded", "BudgetGuard",
+    "AnthropicAdapter", "AuthError", "BadRequestError", "BudgetExceeded", "ContentRefusedError", "BudgetGuard",
     "ChatRequest", "ChatResponse", "CircuitBreaker", "ConversationStore", "GeminiAdapter",
     "Message", "OpenAIAdapter", "ProviderAdapter", "ProviderConfig", "ProviderError",
     "ProviderRouter", "RateLimitError", "UnavailableError", "UsageLog", "Verdict",

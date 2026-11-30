@@ -10,7 +10,7 @@ import time
 from typing import Any, Callable, Optional
 
 from core.providers.base import ProviderAdapter, classify_exception, error_for_status, with_json_hint
-from core.providers.types import ChatRequest, ChatResponse, UnavailableError
+from core.providers.types import ChatRequest, ChatResponse, ContentRefusedError, UnavailableError
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
@@ -85,7 +85,10 @@ class OpenAIAdapter(ProviderAdapter):
                                    self._error_message(resp), self.name, resp)
         try:
             body = resp.json()
-            text = body["choices"][0]["message"].get("content") or ""
+            choice = body["choices"][0]
+            if choice["message"].get("refusal") or choice.get("finish_reason") == "content_filter":
+                raise ContentRefusedError("the model refused this request", provider=self.name)
+            text = choice["message"].get("content") or ""
             usage = body.get("usage") or {}
             model = body.get("model") or self.model
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):

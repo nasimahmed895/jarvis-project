@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from core.logging_setup import get_logger
+from core import refusal as _refusal
 
 _log = get_logger(__name__)
 
@@ -274,6 +275,11 @@ class MicroExecutor:
                                     priority=priority, verify=verify)
             except Exception as e:
                 last_err = f"{type(e).__name__}: {str(e)[:200]}"
+                if _refusal.is_refusal(e):
+                    # A gate said no: never retried, never "transient".
+                    return self._finish(t0, "failed", error=_refusal.as_error(e),
+                                        attempts=attempts, tool=tool, args=args,
+                                        priority=priority, verify=verify)
                 if CONFIRMATION_SENTINEL in str(e):
                     return self._finish(t0, "awaiting_user", result=str(e)[:4000],
                                         attempts=attempts, tool=tool,
@@ -290,6 +296,12 @@ class MicroExecutor:
             # retried or verified.
             if CONFIRMATION_SENTINEL in str(result)[:200]:
                 return self._finish(t0, "awaiting_user", result=result,
+                                    attempts=attempts, tool=tool, args=args,
+                                    priority=priority, verify=verify)
+
+            if _refusal.is_refusal(result):
+                return self._finish(t0, "failed", result=result,
+                                    error=_refusal.as_error(result),
                                     attempts=attempts, tool=tool, args=args,
                                     priority=priority, verify=verify)
 

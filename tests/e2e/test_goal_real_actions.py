@@ -160,7 +160,7 @@ def test_finance_delete_goal_denied_keeps_data_and_is_not_completed(real):
     confirm.resolve(False)
     done = real.wait_closed(run.id)
     assert core_fin.get_expense(eid) is not None              # data intact
-    assert done.status == "failed"
+    assert done.status == "blocked"
     rep = runner.report(run.id)
     assert not_completed(rep) and "user denied" in rep
 

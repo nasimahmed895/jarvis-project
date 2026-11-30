@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Optional
 
 from core.providers.base import ProviderAdapter, classify_exception, with_json_hint
-from core.providers.types import ChatRequest, ChatResponse, UnavailableError
+from core.providers.types import ChatRequest, ChatResponse, ContentRefusedError, UnavailableError
 
 
 class AnthropicAdapter(ProviderAdapter):
@@ -67,6 +67,8 @@ class AnthropicAdapter(ProviderAdapter):
         except Exception as exc:  # noqa: BLE001 - translated, never swallowed
             raise classify_exception(exc, self.name) from None
         latency = (time.monotonic() - t0) * 1000
+        if getattr(resp, "stop_reason", None) == "refusal":
+            raise ContentRefusedError("the model refused this request", provider=self.name)
         text = "".join(getattr(b, "text", "") or "" for b in (resp.content or [])
                        if getattr(b, "type", "text") == "text")
         usage = getattr(resp, "usage", None)

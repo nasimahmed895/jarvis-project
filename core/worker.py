@@ -30,6 +30,7 @@ from core import planner as _planner
 from core import killswitch as _killswitch
 from core import confirm as _confirm
 from core import approval_queue as _aq
+from core import refusal as _refusal
 from core.resource_gate import OPEN_GATE
 
 
@@ -331,6 +332,11 @@ class TaskWorker:
                     self._notify(f"SYS: ✗ {verb} — {err}")
                     return
                 except Exception as e:
+                    if _refusal.is_refusal(e):
+                        # A gate said no. Never "repair" the arguments or
+                        # replan around it: that is retrying the refused act.
+                        self._fail_refused(step, e)
+                        return
                     err = f"{type(e).__name__}: {str(e)[:200]}"
                     _journal.write("step_error", step_id=sid, tool=tool,
                                    args=args, error=err, repairs=repairs)
@@ -350,6 +356,11 @@ class TaskWorker:
                     # The tool did NOT act: it raised an on-screen approval.
                     # Park the step; no verify, no repair, no replan.
                     self._park_awaiting(step, result, dispatched_at)
+                    return
+                if _refusal.is_refusal(result):
+                    # The tool did not act and says so: a failed step, never
+                    # a result (it used to pass any step without a verifier).
+                    self._fail_refused(step, result)
                     return
                 cur = _tasks.get_step(sid)
                 if cur is not None and cur["status"] == "cancelled":
@@ -523,6 +534,20 @@ class TaskWorker:
                 "user denied" if status == "denied" else "approval expired")
             self.resolve_awaiting(step_id, False, None, reason=reason)
 
+    def _fail_refused(self, step: dict, value) -> None:
+        """Terminal failure for a refused step: no verify, no repair, no
+        replan; its dependents are cancelled (they assumed it happened)."""
+        sid, task_id = step["id"], step["task_id"]
+        cur = _tasks.get_step(sid)
+        if cur is not None and cur["status"] == "cancelled":
+            return
+        err = _refusal.as_error(value)
+        _tasks.set_step_status(sid, "failed", error=err)
+        _journal.write("step_refused", task_id=task_id, step_id=sid,
+                       tool=step.get("tool"), reason=_refusal.reason_of(value)[:300])
+        self._cancel_dependents(task_id, sid)
+        self._notify(f"SYS: ✗ {step.get('verb')} — refused: {_refusal.reason_of(value)[:120]}")
+
     def resolve_awaiting(self, step_id: int, approved: bool,
                          result: str | None = None, *,
                          reason: str | None = None,
@@ -541,6 +566,11 @@ class TaskWorker:
         task_id = step["task_id"]
         self._await_deadline.pop(step_id, None)
         verb = step["verb"]
+        if approved and not approved_ran and result is not None \
+                and _refusal.is_refusal(result):
+            # Approved, but the action still refused when it ran (e.g. its
+            # grant no longer matched): that is not a result.
+            approved, reason = False, _refusal.reason_of(result)
         if approved and not approved_ran and result is not None:
             _tasks.set_step_status(step_id, "done", result=str(result)[:4000])
             _journal.write("step_done", step_id=step_id, verb=verb,
@@ -550,6 +580,10 @@ class TaskWorker:
         else:
             why = reason or ("user denied" if not approved
                              else "approved action returned no result")
+            if not approved and not approved_ran:
+                # No human consent (denied / expired / withdrawn / refused on
+                # run): a refusal, so the goal can never be reported COMPLETED.
+                why = _refusal.as_error(why)
             _tasks.set_step_status(step_id, "failed", error=why)
             _journal.write("step_denied", task_id=task_id, step_id=step_id,
                            tool=step["tool"], reason=why)

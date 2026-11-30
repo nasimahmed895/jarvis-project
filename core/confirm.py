@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from core import approval_queue as _aq
+from core.refusal import refused as _refused
 
 # A pending confirmation is abandoned after this long. Chosen to outlast a
 # normal "hang on, let me look at the screen" pause without leaving a live
@@ -216,14 +217,14 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
     if _show_cb is None:
         # No interface bound (headless, or a very early call). Refuse rather
         # than silently performing something irreversible.
-        return (f"I cannot confirm '{title}' right now because the interface is "
+        return _refused(f"I cannot confirm '{title}' right now because the interface is "
                 f"not available, so I have not done it.")
 
     step_id = _step_ctx.get()
     if step_id is not None and _step_cancelled(step_id):
         # A tool thread that outlived its cancellation must not raise a fresh
         # approval for a task the owner already stopped.
-        return (f"Not done: the task this belongs to was cancelled, so '{title}' "
+        return _refused(f"Not done: the task this belongs to was cancelled, so '{title}' "
                 f"was not requested.")
 
     p = _Pending(key=key, title=title, detail=detail, run=run,
@@ -272,7 +273,7 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
                 q.expire(p.approval_id)
             except Exception:
                 pass
-        return f"Could not ask for confirmation: {e}. Nothing was done."
+        return _refused(f"Could not ask for confirmation: {e}. Nothing was done.")
 
     _log(f"SYS: Awaiting confirmation — {title}")
     return (

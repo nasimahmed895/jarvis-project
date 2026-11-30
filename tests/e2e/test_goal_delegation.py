@@ -331,10 +331,10 @@ def test_e_gated_step_denied_is_not_completed_and_report_says_why(env):
     confirm.resolve(False)
     done = env.wait_closed(run.id)
 
-    assert done.status == "failed" and not env.target.exists()
+    assert done.status == "blocked" and not env.target.exists()
     assert tasks.get_task(done.task_ids[0])["status"] == "failed"
     rep = env.runner.report(run.id)
-    assert not_completed(rep) and "ATTEMPTED" in rep
+    assert not_completed(rep) and "BLOCKED" in rep
     assert "user denied" in rep and "[FAILED] c1" in rep
     wait_until(lambda: env.announced, what="notification")
     assert all(not_completed(m) for m in env.announced)

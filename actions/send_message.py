@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from core.refusal import refused as _refused
 
 try:
     import pyautogui
@@ -302,7 +303,7 @@ def send_message(
     except Exception:
         _confirm = None  # type: ignore
     if _confirm is None or not _confirm.is_bound():
-        return ("send_message refused: no confirmation interface is "
+        return _refused("send_message refused: no confirmation interface is "
                 "available, so the message was not sent.")
 
     def _do_send() -> str:

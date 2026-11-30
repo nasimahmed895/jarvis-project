@@ -8,6 +8,7 @@ import tempfile
 import platform
 from pathlib import Path
 from datetime import datetime
+from core.refusal import refused as _refused
 
 try:
     import pyautogui
@@ -96,7 +97,7 @@ def _execute_generated_code(code: str, player=None) -> str:
     except Exception:
         _confirm = None  # type: ignore
     if _confirm is None or not _confirm.is_bound():
-        return ("Desktop action refused: no confirmation interface is "
+        return _refused("Desktop action refused: no confirmation interface is "
                 "available, so the generated code was not run.")
     return _confirm.request(
         key=f"desktop-exec-{hash(code) & 0xffff}",

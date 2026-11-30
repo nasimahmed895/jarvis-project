@@ -108,5 +108,14 @@ class BadRequestError(ProviderError):
     default_retryable = False
 
 
+class ContentRefusedError(BadRequestError):
+    """The MODEL declined the request (safety stop / refusal), as opposed to
+    the provider being unavailable. It is a BadRequestError so the router
+    raises it immediately: falling back to another vendor would be shopping
+    for a model that agrees, i.e. bypassing the refusal (Phase 1 / P1.1).
+    It also does not open the circuit breaker: the provider is healthy."""
+    default_retryable = False
+
+
 class BudgetExceeded(ProviderError):
     default_retryable = False

@@ -18,6 +18,7 @@ import signal
 import subprocess
 from pathlib import Path
 from typing import Any
+from core.refusal import refused as _refused
 
 
 _DEFAULT_TIMEOUT = 20.0
@@ -89,7 +90,7 @@ def shell(
     # tool from remote dashboard commands and from unattended goal steps. The
     # gate FAILS CLOSED: no bound HUD means no way to ask, so nothing runs.
     if _confirm is None or not _confirm.is_bound():
-        return ("shell refused: no confirmation interface is available, "
+        return _refused("shell refused: no confirmation interface is available, "
                 "so the command was not run.")
     def _run_confirmed() -> str:
         return _run_cmd(argv, cmd_str, cwd_p, timeout)

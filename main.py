@@ -1017,7 +1017,8 @@ class JarvisLive:
                 return _gate_text          # parks the step as awaiting_user
             # A refusal is a FAILED step, not a result: returning the text
             # would let the worker mark it done and verification pass.
-            raise PermissionError(_gate_text)
+            from core.refusal import RefusedError as _RefusedError, reason_of as _reason_of
+            raise _RefusedError(_reason_of(_gate_text))
         loop = asyncio.get_event_loop()
         # Blocking tools run via run_in_thread so the worker-step context
         # (unattended-step marker, approval->step linking) reaches the thread.

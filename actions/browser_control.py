@@ -22,6 +22,7 @@ from playwright.async_api import (
     Playwright,
     TimeoutError as PlaywrightTimeout,
 )
+from core.refusal import refused as _refused
 
 try:
     from core import confirm as _confirm
@@ -2264,10 +2265,10 @@ def _gate_trust_change(key: str, title: str, detail: str,
     """Widening trust is itself an action the owner must approve on the HUD.
     The model can ask for it; it can never grant it to itself."""
     if _autonomous():
-        return ("Trust settings cannot be changed from an unattended step. "
+        return _refused("Trust settings cannot be changed from an unattended step. "
                 "Nothing was changed.")
     if _confirm is None or not _confirm.is_bound():
-        return ("Trust change refused: no confirmation interface is "
+        return _refused("Trust change refused: no confirmation interface is "
                 "available, so nothing was changed.")
     return _confirm.request(key=key, title=title, detail=detail, run=run)
 
@@ -2297,7 +2298,7 @@ def _gate_permission(browser: str | None, action: str,
     if _confirm is None or not _confirm.is_bound():
         if _autonomous():
             # An unattended worker step must not self-grant browser access.
-            return ("Browser access refused: no confirmation interface is "
+            return _refused("Browser access refused: no confirmation interface is "
                     "available for this unattended step, so nothing was done.")
         # No HUD bound (headless / test harness): allow this call, but do not
         # record a lasting grant.
@@ -2329,7 +2330,7 @@ def _gate_sensitive(action: str, parameters: dict,
     if _is_scoped_trusted():
         return run()
     if _confirm is None or not _confirm.is_bound():
-        return (f"Browser {action} refused: no confirmation interface is "
+        return _refused(f"Browser {action} refused: no confirmation interface is "
                 f"available, so it was not done.")
     detail = ""
     if action == "fill_form":
@@ -2666,8 +2667,8 @@ def browser_control(
         else:
             # Phase 0 / C3: this quits the owner's running browser. With no
             # HUD to ask, refuse (it used to run ungated headless).
-            result = (f"Not done: relaunching {target} in control mode needs an "
-                      f"on-screen confirmation and the interface is not available.")
+            result = _refused(f"Not done: relaunching {target} in control mode needs an "
+                              f"on-screen confirmation and the interface is not available.")
         _log(player, result)
         return result
 

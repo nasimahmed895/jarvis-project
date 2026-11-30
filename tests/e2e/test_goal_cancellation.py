@@ -335,7 +335,7 @@ def test_f_denied_approval_still_ends_failed_not_cancelled(env):
     _park(env, run)
     confirm.resolve(False)
     done = env.wait_closed(run.id)
-    assert done.status == "failed" and not env.target.exists()
+    assert done.status == "blocked" and not env.target.exists()
 
 
 # ----------------------------------------- g. no regression for normal runs

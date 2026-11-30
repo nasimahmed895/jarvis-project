@@ -213,9 +213,9 @@ def test_cannot_move_or_delete_the_project_or_an_ancestor(monkeypatch):
     monkeypatch.setattr(fc, "_SAFE_ROOTS", [ROOT.parent, ROOT])
     for victim in (ROOT, ROOT.parent):
         assert fc._contains_protected(victim) is True
-        assert fc.delete_file(str(victim)).startswith("Access denied")
-        assert fc.rename_file(str(victim), new_name="renamed").startswith("Access denied")
-        assert fc.move_file(str(victim), destination=str(Path.home())).startswith("Access denied")
+        assert fc.delete_file(str(victim)).startswith("[REFUSED] Access denied")
+        assert fc.rename_file(str(victim), new_name="renamed").startswith("[REFUSED] Access denied")
+        assert fc.move_file(str(victim), destination=str(Path.home())).startswith("[REFUSED] Access denied")
     assert ROOT.exists()
 
 

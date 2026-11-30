@@ -11,6 +11,7 @@ except ImportError:
     _SEND2TRASH = False
 
 from core.undo import push_undo
+from core.refusal import refused as _refused
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
@@ -268,7 +269,7 @@ def list_files(path: str = "desktop", show_hidden: bool = False) -> str:
     try:
         target = _resolve_path(path)
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         if not target.exists():
             return f"Path not found: {target}"
         if not target.is_dir():
@@ -290,7 +291,7 @@ def list_files(path: str = "desktop", show_hidden: bool = False) -> str:
         return f"Contents of {target.name}/ ({len(items)} items):\n" + "\n".join(items)
 
     except PermissionError:
-        return f"Permission denied: {path}"
+        return _refused(f"Permission denied: {path}")
     except Exception as e:
         return f"Error listing files: {e}"
 
@@ -300,7 +301,7 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         target.parent.mkdir(parents=True, exist_ok=True)
         existed = target.exists()
         previous = None
@@ -322,7 +323,7 @@ def create_folder(path: str, name: str = "") -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         already = target.exists()
         target.mkdir(parents=True, exist_ok=True)
         # Only offer to undo a folder we actually made. "mkdir -p" on something
@@ -340,7 +341,7 @@ def delete_file(path: str, name: str = "") -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target) or _contains_protected(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         if not target.exists():
             return f"Not found: {target.name}"
 
@@ -360,7 +361,7 @@ def delete_file(path: str, name: str = "") -> str:
         return result
 
     except PermissionError:
-        return f"Permission denied: {path}"
+        return _refused(f"Permission denied: {path}")
     except Exception as e:
         return f"Could not delete: {e}"
 
@@ -376,9 +377,9 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
         if dst is None:
             return "No destination specified."
         if not _is_safe_path(src) or _contains_protected(src):
-            return f"Access denied (source): {src}"
+            return _refused(f"Access denied (source): {src}")
         if not _is_safe_path(dst):
-            return f"Access denied (destination): {dst}"
+            return _refused(f"Access denied (destination): {dst}")
 
         if dst.is_dir():
             dst = dst / src.name
@@ -405,9 +406,9 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
         if dst is None:
             return "No destination specified."
         if not _is_safe_path(src):
-            return f"Access denied (source): {src}"
+            return _refused(f"Access denied (source): {src}")
         if not _is_safe_path(dst):
-            return f"Access denied (destination): {dst}"
+            return _refused(f"Access denied (destination): {dst}")
 
         if dst.is_dir():
             dst = dst / src.name
@@ -442,7 +443,7 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
         base     = _resolve_path(path)
         target   = (base / name) if name else base
         if not _is_safe_path(target) or _contains_protected(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         if not target.exists():
             return f"Not found: {target.name}"
         if not new_name:
@@ -467,7 +468,7 @@ def read_file(path: str, name: str = "", max_chars: int = 4000) -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         if not target.exists():
             return f"File not found: {target.name}"
         if not target.is_file():
@@ -488,7 +489,7 @@ def write_file(path: str, name: str = "", content: str = "",
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         target.parent.mkdir(parents=True, exist_ok=True)
 
         # Snapshot before writing. None means "did not exist", which is a
@@ -524,7 +525,7 @@ def find_files(name: str = "", extension: str = "",
     try:
         search_path = _resolve_path(path)
         if not _is_safe_path(search_path):
-            return f"Access denied: {search_path}"
+            return _refused(f"Access denied: {search_path}")
         if not search_path.exists():
             return f"Search path not found: {path}"
 
@@ -564,7 +565,7 @@ def get_largest_files(path: str = "downloads", count: int = 10) -> str:
     try:
         search_path = _resolve_path(path)
         if not _is_safe_path(search_path):
-            return f"Access denied: {search_path}"
+            return _refused(f"Access denied: {search_path}")
         if not search_path.exists():
             return f"Path not found: {path}"
 
@@ -695,7 +696,7 @@ def get_file_info(path: str, name: str = "") -> str:
         base   = _resolve_path(path)
         target = (base / name) if name else base
         if not _is_safe_path(target):
-            return f"Access denied: {target}"
+            return _refused(f"Access denied: {target}")
         if not target.exists():
             return f"Not found: {target.name}"
 

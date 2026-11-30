@@ -213,7 +213,7 @@ def test_read_only_tool_runs_without_prompt(loop, hud):
 def test_unknown_tool_is_denied_by_default(loop, hud):
     h, ran = mk(loop)
     out = live(h, loop, "format_disk", {"disk": "/"})
-    assert out.startswith("Not done") and "deny by default" in out
+    assert out.startswith("[REFUSED] Not done") and "deny by default" in out
     assert hud.shown == [] and ran == []
 
 

@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from core import approval as _approval
+from core.refusal import refused as _refused
 from core import approval_queue as _aq
 
 ALLOW, DELEGATE, ASK, DENY = "allow", "delegate", "ask", "deny"
@@ -227,8 +228,7 @@ def audit(event: str, decision: Optional[Decision] = None, **fields: Any) -> Non
 
 # ------------------------------------------------------------- enforcement API
 def refusal_text(decision: Decision) -> str:
-    return (f"Not done: '{decision.key}' is not permitted ({decision.reason}). "
-            f"Tell the user plainly; do not retry it another way.")
+    return _refused(f"Not done: '{decision.key}' is not permitted ({decision.reason}).")
 
 
 def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
@@ -249,8 +249,8 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
         audit("grant_use", dec, source=source, ok=ok, why=why)
         if ok:
             return True, None
-        return False, (f"Not done: the approval for '{tool}' is no longer valid ({why}). "
-                       f"A fresh confirmation is required.")
+        return False, _refused(f"Not done: the approval for '{tool}' is no longer valid ({why}). "
+                               f"A fresh confirmation is required.")
 
     dec = evaluate(tool, args, kind=kind)
     audit("decision", dec, source=source)

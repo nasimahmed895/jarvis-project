@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import platform
 from typing import Any
+from core.refusal import refused as _refused
 
 
 def email_manager(
@@ -93,7 +94,7 @@ def email_manager(
             except Exception:
                 _confirm = None  # type: ignore
             if _confirm is None or not _confirm.is_bound():
-                return ("email send refused: no confirmation interface is "
+                return _refused("email send refused: no confirmation interface is "
                         "available, so the email was not sent.")
             return _confirm.request(
                 key=f"mail-send-{to}-{subject[:20]}",

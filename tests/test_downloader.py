@@ -106,7 +106,7 @@ class DownloaderTests(unittest.TestCase):
         self.assertIn("url", downloader._tool_entry({}))
 
     def test_tool_entry_refused_scheme(self):
-        self.assertIn("Refused", downloader._tool_entry({"url": "ftp://x"}))
+        self.assertTrue(downloader._tool_entry({"url": "ftp://x"}).startswith("[REFUSED]"))
 
 
 if __name__ == "__main__":

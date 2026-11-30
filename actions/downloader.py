@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+from core.refusal import refused as _refused
 
 
 _DEFAULT_MAX_MB = 500
@@ -136,7 +137,7 @@ def _tool_entry(parameters: dict, **_kw: Any) -> str:
             max_mb=int(parameters.get("max_mb", _DEFAULT_MAX_MB)),
         )
     except ValueError as e:
-        return f"Refused: {e}"
+        return _refused(f"download refused: {e}")
     except Exception as e:
         return f"Download failed: {type(e).__name__}: {e}"
     return f"Downloaded {info['bytes']} bytes → {info['path']}"

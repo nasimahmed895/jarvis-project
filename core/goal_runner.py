@@ -47,6 +47,7 @@ from core import goals as _goals
 from core import planner as _planner
 from core import tasks as _tasks
 from core import verification as _verification
+from core import refusal as _refusal
 from core.goal_store import DEFAULT_PATH, OPEN_STATUSES, GoalRun, GoalStore
 from core.logging_setup import get_logger
 
@@ -76,6 +77,19 @@ try:                                    # secrets must never reach a judge or a 
 except Exception:                       # pragma: no cover - redaction is best effort
     def _redact(text: object, extra_secrets: tuple = ()) -> str:
         return str(text)
+
+
+def _is_content_refusal(exc: BaseException) -> bool:
+    try:
+        from core.providers.types import ContentRefusedError
+    except Exception:
+        return False
+    seen, e = 0, exc
+    while e is not None and seen < 5:
+        if isinstance(e, ContentRefusedError):
+            return True
+        e, seen = (e.__cause__ or e.__context__), seen + 1
+    return False
 
 
 def _decl_name(d: Any) -> str:
@@ -177,6 +191,11 @@ class GoalRunner:
         try:
             steps = self._planner.plan_goal(goal, decls, log=_log.info)
         except Exception as exc:
+            if _is_content_refusal(exc):
+                # The model declined to plan this. Never retried elsewhere.
+                spec.blockers.append("the AI model refused to plan this goal; "
+                                     "nothing was executed")
+                return self._record_closed(spec, "blocked", executor_provider)
             text = str(exc) or type(exc).__name__
             m = _UNKNOWN_TOOL.search(text)
             if m:
@@ -303,13 +322,20 @@ class GoalRunner:
             store.add_note(run.id, f"the task ended as '{task_status}', not 'done'")
         for n in step_notes:
             store.add_note(run.id, n)
+        refused = self._refused_steps(task_id)
+        for s in refused:
+            store.add_note(run.id, f"step {s.get('idx')} ({s.get('tool')}) was REFUSED: "
+                                   f"{_clip(_redact(_refusal.reason_of(s.get('error'))), 200)}")
         run = store.get(run.id)
         allow = any(n == OWNER_SELF_VERIFY_NOTE for n in run.notes)
+        # A refused step means part of the plan was not allowed to happen:
+        # the goal is BLOCKED (evidence still recorded), never COMPLETED.
+        override = "cancelled" if task_status == "cancelled" else ("blocked" if refused else None)
         _verification.verify_goal(
             run, executor_provider=run.executor_provider or self._executor_provider(),
             router=self._router(), observations=text,
             allow_single_provider=allow, store=store,
-            status_override="cancelled" if task_status == "cancelled" else None)
+            status_override=override)
         final = store.get(run.id)
         self._announce(final)
         return True
@@ -325,6 +351,13 @@ class GoalRunner:
             self._notify(f"Goal #{run.id} {label}: {_clip(run.goal, 80)}{tail}")
         except Exception as exc:
             _log.error("goal notify failed: %s", exc)
+
+    def _refused_steps(self, task_id: int) -> list:
+        try:
+            return [s for s in _tasks.task_steps(task_id)
+                    if s.get("status") == "failed" and _refusal.is_refusal(s.get("error") or "")]
+        except Exception:
+            return []
 
     # --------------------------------------------------------- observations
     def _collect(self, task_id: int, task_status: str) -> tuple:

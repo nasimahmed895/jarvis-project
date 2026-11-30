@@ -84,7 +84,7 @@ class TestSentinelParksStep(AwaitingBase):
         self.assertTrue(self.w.resolve_awaiting(a, False, None))
         s = tasks.get_step(a)
         self.assertEqual(s["status"], "failed")
-        self.assertEqual(s["error"], "user denied")
+        self.assertEqual(s["error"], "[REFUSED] user denied")
         self.assertEqual(tasks.get_step(b)["status"], "cancelled")
         self.assertEqual(replans, [])
         self.assertEqual(tasks.get_task(tid)["status"], "failed")
@@ -118,7 +118,7 @@ class TestExpiryAndRestart(AwaitingBase):
         self.w._last_sweep = 0
         await self.w._tick()
         s = tasks.get_step(a)
-        self.assertEqual((s["status"], s["error"]), ("failed", "approval expired"))
+        self.assertEqual((s["status"], s["error"]), ("failed", "[REFUSED] approval expired"))
         self.assertEqual(tasks.get_step(b)["status"], "cancelled")
         self.assertEqual(replans, [])
 
@@ -203,7 +203,7 @@ class TestEndToEndWithConfirm(AwaitingBase):
             await self.drive()
             confirm.resolve(False)
             s = tasks.get_step(a)
-            self.assertEqual((s["status"], s["error"]), ("failed", "user denied"))
+            self.assertEqual((s["status"], s["error"]), ("failed", "[REFUSED] user denied"))
             self.assertEqual(tasks.get_step(b)["status"], "cancelled")
             self.assertEqual(self.q.for_step(a)["approver"], "hud")
         finally:

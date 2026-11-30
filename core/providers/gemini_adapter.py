@@ -13,7 +13,27 @@ import time
 from typing import Any, Callable, Optional
 
 from core.providers.base import ProviderAdapter, classify_exception
-from core.providers.types import ChatRequest, ChatResponse
+from core.providers.types import ChatRequest, ChatResponse, ContentRefusedError
+
+# Candidate finish reasons that mean "the model/safety system declined".
+_GEMINI_REFUSAL_FINISH = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST",
+                                    "SPII", "IMAGE_SAFETY"})
+
+
+def _gemini_refused(resp) -> bool:
+    """Prompt blocked, or the (first) candidate stopped for safety."""
+    try:
+        fb = getattr(resp, "prompt_feedback", None)
+        if fb is not None and getattr(fb, "block_reason", None):
+            return True
+        cands = getattr(resp, "candidates", None) or []
+        if cands:
+            fr = getattr(cands[0], "finish_reason", None)
+            name = getattr(fr, "name", None) or (str(fr).split(".")[-1] if fr else "")
+            return name.upper() in _GEMINI_REFUSAL_FINISH
+    except Exception:
+        return False
+    return False
 
 
 class GeminiAdapter(ProviderAdapter):
@@ -64,6 +84,11 @@ class GeminiAdapter(ProviderAdapter):
             client = self._make_client(key, timeout)
             resp = client.models.generate_content(
                 model=self.model, contents=contents, config=config)
+        except Exception as exc:  # noqa: BLE001
+            raise classify_exception(exc, self.name) from None
+        if _gemini_refused(resp):
+            raise ContentRefusedError("the model refused this request", provider=self.name)
+        try:
             text = resp.text or ""
         except Exception as exc:  # noqa: BLE001
             raise classify_exception(exc, self.name) from None
