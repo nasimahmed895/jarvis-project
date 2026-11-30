@@ -28,7 +28,7 @@ from tests.unit._providers_fakes import FakeAdapter, make_router
 
 pytestmark = pytest.mark.e2e
 
-CLOSED = ("completed", "partial", "blocked", "failed")
+CLOSED = ("completed", "partial", "blocked", "failed", "cancelled")
 DECLS = [{"name": n, "description": f"{n} tool"} for n in
          ("write_file", "lie", "gated", "boom")]
 
