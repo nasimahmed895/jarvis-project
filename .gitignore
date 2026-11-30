@@ -91,3 +91,6 @@ config/mcp_servers.json
 # Phase 5 offline voice: owner settings and owner-downloaded models
 memory/voice_offline.json
 memory/models/
+# encrypted site-credential fallback (actions/credential.py) and the owner's CV
+config/site_creds.enc
+config/resume.json
