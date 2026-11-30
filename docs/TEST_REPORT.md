@@ -9,7 +9,7 @@
 | After goal delegation + outcome-anchored rule | same, run twice | **1277 passed, 4 skipped, 0 failed**, identical both runs; `tests/e2e` stable over 3 extra runs |
 
 Skips (4): 3 pre-existing; 1 live-network provider smoke test (requires `OPENAI_API_KEY`).
-Test files: 113 (104 restored + new). New tests this effort: ~410 (suite grew 792 → 1202).
+Test files: ~125 (104 restored + new, incl. `tests/e2e/`). New tests this effort: ~485 (suite grew 792 → 1277).
 During unit work one test (`test_confirm::test_resolve_notifies_jarvis_when_user_confirms`) failed only in full-suite runs (state leak while U1 was mid-work); fixed by U1's autouse queue-isolation fixture; confirmed green in two consecutive full runs after all units merged.
 
 ## Independent checks by the orchestrator (not written by the implementing agents)
