@@ -449,3 +449,11 @@ def test_planner_propagates_a_model_refusal_through_the_real_seam():
 def test_goal_tool_reports_a_finished_blocked_run_honestly():
     src = (Path(__file__).resolve().parents[2] / "actions" / "goal.py").read_text()
     assert '("completed", "partial", "cancelled", "blocked", "failed")' in src
+
+
+# ------------------------------------------------------- P1.10 verify honesty
+def test_unknown_verifier_kind_is_not_success():
+    from core.worker import _verify
+    ok, why = _verify({"kind": "result_containz", "text": "x"}, "anything", "t", {})
+    assert ok is False and "unknown verifier kind" in why
+    assert _verify(None, "anything", "t", {}) == (True, "")      # no spec: unchanged

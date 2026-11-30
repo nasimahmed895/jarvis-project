@@ -116,8 +116,8 @@ def test_manual_spec_uses_same_rules():
 
 def test_known_kinds_match_worker_verify():
     """Guards drift: every kind we advertise is one worker._verify really handles
-    (a failing spec returns False), and a made-up kind falls through to the
-    worker's silent pass, which is exactly why verification gates on our list."""
+    (a failing spec returns False), and a made-up kind now FAILS in the worker
+    too (Phase 1 / P1.10) - it used to pass silently."""
     from core import worker
     failing = {
         "result_contains": {"text": "zzz"}, "result_not_empty": {}, "exit_zero": {},
@@ -128,4 +128,6 @@ def test_known_kinds_match_worker_verify():
         assert ok is False, kind
     assert set(failing) <= set(DETERMINISTIC_KINDS)
     assert {"url_contains", "url_changed", "page_contains"} <= set(DETERMINISTIC_KINDS)
-    assert worker._verify({"kind": "made_up"}, "", "t", {}) == (True, "")
+    # P1.10: the worker no longer passes an unknown kind silently.
+    ok, why = worker._verify({"kind": "made_up"}, "", "t", {})
+    assert ok is False and "unknown verifier kind" in why

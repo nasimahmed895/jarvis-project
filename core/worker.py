@@ -941,8 +941,10 @@ def _verify(spec: dict | None, result: Any, tool: str, args: dict,
         non_empty = bool(spec.get("non_empty", False))
         ok = p.exists() and (not non_empty or p.stat().st_size > 0)
         return (ok, f"missing path {p}")
-    # Unknown verifier → don't block on it.
-    return True, ""
+    # Unknown verifier kind (P1.10): the planner declared a check we cannot
+    # run, so the step is NOT verified. It used to pass silently, which let
+    # a typo in a verify spec mark any result as success.
+    return False, f"unknown verifier kind {kind!r} - result could not be checked"
 
 
 def _browser_url() -> str | None:
