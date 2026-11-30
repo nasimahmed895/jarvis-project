@@ -67,7 +67,7 @@ Total tools: **73** (62 actions, 11 native).
 | `wait_for` | action | actions/wait_for.py | -:2/allow | yes |  |
 | `weather_report` | action | actions/weather_report.py | -:1/allow |  |  |
 | `web_search` | action | actions/web_search.py | -:1/allow | yes |  |
-| `youtube_video` | action | actions/youtube_video.py | -:1/allow | yes |  |
+| `youtube_video` | action | actions/youtube_video.py | -:2/allow | yes |  |
 | `system_status` | native | main.py | -:2/allow |  |  |
 | `screen_process` | native | main.py | -:2/allow | yes |  |
 | `vision_stream` | native | main.py | -:2/allow | yes |  |
