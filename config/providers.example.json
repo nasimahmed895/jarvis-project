@@ -1,20 +1,49 @@
 {
   "mode": "fallback",
   "manual_provider": "gemini",
-  "order": ["gemini", "anthropic", "openai"],
-  "rotation": ["gemini", "anthropic", "openai"],
-  "enabled": {"gemini": true, "anthropic": true, "openai": true},
+  "order": [
+    "gemini",
+    "anthropic",
+    "openai"
+  ],
+  "rotation": [
+    "gemini",
+    "anthropic",
+    "openai"
+  ],
+  "enabled": {
+    "gemini": true,
+    "anthropic": true,
+    "openai": true
+  },
   "models": {
     "gemini": "gemini-2.5-flash",
     "anthropic": "claude-sonnet-5-5",
     "openai": "gpt-4o-mini"
   },
   "prices": {
-    "anthropic": {"claude-sonnet-5-5": [3.0, 15.0]}
+    "anthropic": {
+      "claude-sonnet-5-5": [
+        3.0,
+        15.0
+      ]
+    }
   },
   "daily_budget_usd": 2.0,
   "max_attempts": 3,
   "use_router_for_agents": false,
-  "timeouts": {"default": 30, "anthropic": 60},
-  "cooldowns": {"quota": 300, "unavailable": 30, "auth": 600}
+  "timeouts": {
+    "default": 30,
+    "anthropic": 60
+  },
+  "cooldowns": {
+    "quota": 300,
+    "unavailable": 30,
+    "auth": 600
+  },
+  "fallback_models": {
+    "gemini": [
+      "gemini-2.5-flash-lite"
+    ]
+  }
 }

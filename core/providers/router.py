@@ -347,6 +347,9 @@ def build_default_router(config: Optional[ProviderConfig] = None, *, env=None,
     cfg = config or load_config()
     adapters = []
     for cls in (GeminiAdapter, AnthropicAdapter, OpenAIAdapter):
+        kw = {}
+        if cls is GeminiAdapter and cfg.fallback_models.get("gemini"):
+            kw["fallback_models"] = cfg.fallback_models["gemini"]
         adapters.append(cls(model=cfg.models.get(cls.name),
-                            prices=cfg.prices.get(cls.name), env=env))
+                            prices=cfg.prices.get(cls.name), env=env, **kw))
     return ProviderRouter(adapters, cfg, **router_kwargs)

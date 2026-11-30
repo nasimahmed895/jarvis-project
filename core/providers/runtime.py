@@ -47,8 +47,28 @@ def app_env(gemini_key_fn: Optional[Callable[[], str]] = None):
                 return gemini_key_fn() or None
             except Exception:
                 return None
+        if name in _KEYCHAIN_NAMES:
+            return _keychain_only(_KEYCHAIN_NAMES[name])
         return None
     return _get
+
+
+# Second-provider keys (P1.5): environment first, then the OS KEYCHAIN only -
+# never the plaintext config file. Set with `python3 scripts/set_provider_key.py`.
+_KEYCHAIN_NAMES = {"ANTHROPIC_API_KEY": "anthropic_api_key",
+                   "OPENAI_API_KEY": "openai_api_key"}
+
+
+def _keychain_only(entry: str) -> Optional[str]:
+    try:
+        from core import secrets as _s
+        kr = _s._try_keyring()
+        if kr is None:
+            return None
+        v = kr.get_password(_s._SERVICE_NAME, _s._API_KEY_PREFIX + entry)
+        return (v or "").strip() or None
+    except Exception:
+        return None
 
 
 def configure(env: Optional[Callable[[str], Optional[str]]] = None) -> None:

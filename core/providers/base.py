@@ -13,6 +13,8 @@ overridden from config/providers.json because vendors change prices.
 """
 from __future__ import annotations
 
+import re
+
 import os
 from abc import ABC, abstractmethod
 from typing import Callable, Mapping, Optional
@@ -51,6 +53,25 @@ def classify_exception(exc: BaseException, provider: str) -> ProviderError:
     return error_for_status(status, msg, provider, exc)
 
 
+_RETRY_PATTERNS = (
+    re.compile(r"retry[_ ]?delay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", re.I),   # Gemini: retryDelay: '12s'
+    re.compile(r"retry (?:in|after) (\d+(?:\.\d+)?)\s*(?:s|sec|seconds)\b", re.I),
+)
+
+
+def retry_after_from_text(text: str) -> Optional[float]:
+    """Server-suggested wait in seconds from an error body (Gemini puts it in
+    the error details, not a header). Bounded to 1 h; None when absent."""
+    for pat in _RETRY_PATTERNS:
+        m = pat.search(text or "")
+        if m:
+            try:
+                return max(0.0, min(float(m.group(1)), 3600.0))
+            except ValueError:
+                return None
+    return None
+
+
 def error_for_status(status: Optional[int], message: str, provider: str,
                      exc: Optional[BaseException] = None) -> ProviderError:
     kw = {"provider": provider, "status": status}
@@ -64,6 +85,8 @@ def error_for_status(status: Optional[int], message: str, provider: str,
                 retry_after = float(headers.get("retry-after"))
             except (TypeError, ValueError):
                 retry_after = None
+        if retry_after is None:
+            retry_after = retry_after_from_text(f"{message} {exc or ''}")
         return RateLimitError(message, retry_after=retry_after, **kw)
     if status in (400, 404, 413, 422):
         return BadRequestError(message, **kw)

@@ -13,7 +13,30 @@ import time
 from typing import Any, Callable, Optional
 
 from core.providers.base import ProviderAdapter, classify_exception
-from core.providers.types import ChatRequest, ChatResponse, ContentRefusedError
+from core.providers.types import (ChatRequest, ChatResponse, ContentRefusedError,
+                                  RateLimitError, UnavailableError)
+
+
+def _ladder_cool(model: str, err) -> None:
+    """Tell core.gemini's model ladder this model is resting (quota: the
+    server's retry delay or the ladder default; unavailable: short)."""
+    try:
+        from core import gemini as _g
+        if isinstance(err, RateLimitError):
+            secs = err.retry_after if err.retry_after else _g._COOLDOWN_SECONDS
+        else:
+            secs = _g._UNAVAILABLE_SECONDS
+        _g._cool(model, float(secs))
+    except Exception:
+        pass
+
+
+def _ladder_cooling(model: str) -> bool:
+    try:
+        from core import gemini as _g
+        return _g._cooling(model)
+    except Exception:
+        return False
 
 # Candidate finish reasons that mean "the model/safety system declined".
 _GEMINI_REFUSAL_FINISH = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST",
@@ -51,9 +74,14 @@ class GeminiAdapter(ProviderAdapter):
     }
 
     def __init__(self, model: Optional[str] = None, prices=None, env=None,
-                 client_factory: Optional[Callable[[str, float], Any]] = None) -> None:
+                 client_factory: Optional[Callable[[str, float], Any]] = None,
+                 fallback_models: Optional[list] = None) -> None:
         super().__init__(model, prices, env)
         self._client_factory = client_factory
+        # Same-vendor model fallback (P1.4) for quota/unavailable ONLY. Ids
+        # here are NOT live-verified; a wrong id fails as a BadRequest and the
+        # original error is reported.
+        self.fallback_models = [m for m in (fallback_models or []) if m and m != self.model]
 
     def _sdk_available(self) -> bool:
         return self._client_factory is not None or \
@@ -83,12 +111,29 @@ class GeminiAdapter(ProviderAdapter):
         key = self._require_key()
         contents, config = self._build_call(req)
         t0 = time.monotonic()
-        try:
-            client = self._make_client(key, timeout)
-            resp = client.models.generate_content(
-                model=self.model, contents=contents, config=config)
-        except Exception as exc:  # noqa: BLE001
-            raise classify_exception(exc, self.name) from None
+        first_err: Optional[Exception] = None
+        resp = None
+        used = self.model
+        for model in [self.model] + self.fallback_models:
+            if model != self.model and _ladder_cooling(model):
+                continue
+            try:
+                client = self._make_client(key, timeout)
+                resp = client.models.generate_content(
+                    model=model, contents=contents, config=config)
+                used = model
+                break
+            except Exception as exc:  # noqa: BLE001
+                err = classify_exception(exc, self.name)
+                if isinstance(err, (RateLimitError, UnavailableError)):
+                    _ladder_cool(model, err)      # share with core.gemini's ladder
+                    first_err = first_err or err
+                    continue                       # next model of the SAME vendor
+                if first_err is not None:
+                    raise first_err from None      # e.g. fallback id unknown: report the real cause
+                raise err from None
+        if resp is None:
+            raise first_err  # type: ignore[misc]
         if _gemini_refused(resp):
             raise ContentRefusedError("the model refused this request", provider=self.name)
         try:
@@ -101,5 +146,5 @@ class GeminiAdapter(ProviderAdapter):
         thoughts = getattr(usage, "thoughts_token_count", None)
         if isinstance(thoughts, int):   # thinking tokens are billed as output
             out_tok = (out_tok if isinstance(out_tok, int) else 0) + thoughts
-        return self._finish(text, self.model, latency,
+        return self._finish(text, used, latency,
                             getattr(usage, "prompt_token_count", None), out_tok, req)

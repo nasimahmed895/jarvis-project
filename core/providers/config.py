@@ -32,6 +32,7 @@ class ProviderConfig:
     order: list[str] = field(default_factory=lambda: list(PROVIDER_NAMES))
     enabled: dict[str, bool] = field(default_factory=dict)       # missing => True
     models: dict[str, str] = field(default_factory=dict)         # provider -> model id
+    fallback_models: dict[str, list] = field(default_factory=dict)  # provider -> same-vendor fallbacks
     prices: dict[str, dict[str, list]] = field(default_factory=dict)  # provider -> model -> [in,out]
     rotation: list[str] = field(default_factory=list)            # empty => use `order`
     daily_budget_usd: Optional[float] = 2.0                      # None disables the cap
@@ -113,6 +114,15 @@ def parse_config(data: Any) -> ProviderConfig:
             cfg.models = {str(k).lower(): v.strip() for k, v in mo.items()}
         else:
             warn.append("models: expected {provider: model-id}; using default")
+
+    if "fallback_models" in data:
+        fm = data["fallback_models"]
+        if isinstance(fm, dict) and all(isinstance(v, list) and all(isinstance(x, str) for x in v)
+                                        for v in fm.values()):
+            cfg.fallback_models = {str(k).lower(): [x.strip() for x in v if x.strip()][:3]
+                                   for k, v in fm.items()}
+        else:
+            warn.append("fallback_models: expected {provider: [model-id, ...]}; ignored")
 
     if "prices" in data:
         pr = data["prices"]
