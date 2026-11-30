@@ -100,6 +100,11 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
         # LVL2: add_contact, update_contact, set_tier, log, add_follow_up,
         # resolve — and anything unknown.
     },
+    "goal": {
+        1: frozenset({"status", "report", "list"}),
+        # LVL2: delegate (starts a plan; the plan's own gated steps are
+        # still individually classified and gated) — and anything unknown.
+    },
 }
 
 # Business categories declared by a caller (see classify_declared).

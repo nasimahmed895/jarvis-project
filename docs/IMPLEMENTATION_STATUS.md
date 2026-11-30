@@ -1,6 +1,6 @@
-# IMPLEMENTATION_STATUS (2026-11-30, branch dev/cycle-1 @ c1a2b36 + docs)
+# IMPLEMENTATION_STATUS (2026-11-30, branch dev/cycle-1, after goal-delegation unit)
 
-Legend: **VERIFIED** = implemented and exercised by automated tests (mock/fake dependencies) · **WIRED** = reachable from the running app · **LIVE-TESTED** = run against real services/UI. Today **nothing is WIRED and nothing is LIVE-TESTED** except as noted; `main.py` is unchanged.
+Legend: **VERIFIED** = implemented and exercised by automated tests (mock/fake dependencies) · **WIRED** = reachable from the running app · **LIVE-TESTED** = run against real services/UI. **Goal delegation is now WIRED into `main.py`** (8 lines, CRLF preserved; headless import of `main` and real action discovery of the `goal` tool verified) but **nothing is LIVE-TESTED**: the app has never been launched in this effort.
 
 | Component | Files | Implemented | Wired | Live-tested |
 |---|---|---|---|---|
@@ -11,8 +11,9 @@ Legend: **VERIFIED** = implemented and exercised by automated tests (mock/fake d
 | Durable approval queue | core/approval_queue.py | VERIFIED | confirm.py writes to it (live path) | no |
 | `awaiting_user` steps in worker (+resolve/expire/rehydrate) | core/worker.py | VERIFIED incl. cross-unit e2e (approve → dependents run; deny → fail, cancel dependents, no replan) | yes (worker is live code) | no |
 | Action-level finance/crm classification | core/approval.py | VERIFIED | **partial:** `actions/finance.py` / `crm.py` never call `gate()`, so classification has no effect until they are routed through it | no |
-| Goal acceptance + feasibility | core/goals.py, goal_store.py | VERIFIED | no (no entry point calls it) | no (criteria prompt never run on a real model) |
-| Independent verification + evidence-based report | core/verification.py | VERIFIED (completed impossible without evidence; judge ≠ executor provider) | no | no |
+| Goal acceptance + feasibility | core/goals.py, goal_store.py | VERIFIED | yes via `goal` tool | no (criteria prompt never run on a real model) |
+| Independent verification + evidence-based report | core/verification.py | VERIFIED (completed impossible without evidence AND without an outcome-anchored criterion; judge ≠ executor provider) | yes | no. **Judged criteria stay `unverified` in the app** until a router is passed (`router_provider=None` in main.py) → only deterministic criteria can fully complete a goal today |
+| **Goal delegation** (`goal` tool → criteria → feasibility → plan → worker → verify → report; restart-safe `reconcile`) | core/goal_runner.py, actions/goal.py, worker terminal listeners, planner.commit_plan race fix | **VERIFIED by 15 real e2e tests** (real worker + task store + goal store; fake LLM and tools): happy path, lying tool, dead LLM, missing tool, gated approve/deny, judge independence, restart/resume, micro-task contrast | **yes** (8 lines in main.py) | no |
 | Micro-task executor + classifier | core/microtask.py | VERIFIED | no | no |
 | Task priority / metrics / `ready_steps` SQL dependency check | core/tasks.py | VERIFIED; schema auto-migrates | yes (live store) | no |
 | Adaptive concurrency | core/resource_gate.py | VERIFIED (pure function) | no (worker not using it) | no |
@@ -23,7 +24,7 @@ Legend: **VERIFIED** = implemented and exercised by automated tests (mock/fake d
 | Voice barge-in, offline STT, neutral memory | — | NOT IMPLEMENTED | | |
 
 ## Integration still required (cycle 3 head)
-1. `main.py` (CRLF, 3.2k lines): call `derive_criteria`/`assess_feasibility`/`GoalStore` around `plan_goal`; call `verify_goal` on task completion with the real executor provider; speak `render_report`; resume `GoalStore.list_open()`.
+1. ~~goal wiring~~ DONE (static + import level). Still needed: pass a real router to `configure(router_provider=...)` so judged criteria can be verified; track the executor provider; user `cancel_task` bypasses the terminal listener (picked up at next `reconcile`).
 2. Micro path: `classify_complexity(req) == "micro"` → `MicroExecutor(worker._dispatch).run(...)` instead of the planner.
 3. Worker: `cap = gate.suggested_inflight(_MAX_INFLIGHT)`; `tasks.set_step_worker(...)`; pass `priority` from scheduler (9) and user commands (0); start scheduler + goal→plan hook.
 4. Route `finance`/`crm` mutating actions through `approval.gate()`.

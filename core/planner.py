@@ -164,19 +164,28 @@ def plan_goal(goal: str,
 def commit_plan(goal: str, steps: list[dict]) -> int:
     """Insert a plan into the task store, return the new task id."""
     task_id = _tasks.create_task(goal)
-    # step id in plan → sqlite row id, so deps can be rewritten
-    id_map: dict[int, int] = {}
-    for s in steps:
-        row_id = _tasks.add_step(
-            task_id=task_id,
-            idx=s["id"],
-            verb=s["verb"],
-            tool=s["tool"],
-            args=s["args"],
-            deps=[id_map[d] for d in s["deps"]],
-            verify=s["verify"],
-        )
-        id_map[s["id"]] = row_id
+    # Hold the task out of the worker's reach (ready_steps only serves
+    # planned/running tasks) while its steps are being inserted. Otherwise the
+    # worker can start step 1 - and even finalise the task - before the later
+    # steps exist, and the final "planned" below would clobber its "running".
+    _tasks.set_task_status(task_id, "awaiting_user")
+    try:
+        # step id in plan → sqlite row id, so deps can be rewritten
+        id_map: dict[int, int] = {}
+        for s in steps:
+            row_id = _tasks.add_step(
+                task_id=task_id,
+                idx=s["id"],
+                verb=s["verb"],
+                tool=s["tool"],
+                args=s["args"],
+                deps=[id_map[d] for d in s["deps"]],
+                verify=s["verify"],
+            )
+            id_map[s["id"]] = row_id
+    except Exception:
+        _tasks.cancel_task(task_id)      # never leave a half-inserted plan runnable
+        raise
     _tasks.set_task_status(task_id, "planned")
     return task_id
 

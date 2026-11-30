@@ -122,6 +122,53 @@ class TaskWorker:
         # fallback heartbeat when nothing fired.
         self._nudge = asyncio.Event()
         self._inflight: dict[int, asyncio.Task] = {}
+        # Terminal-task listeners (task_id, status) - e.g. the goal runner.
+        self._terminal_listeners: list[Callable[[int, str], None]] = []
+        self._listener_futures: list[Any] = []
+
+    def add_terminal_listener(self, cb: Callable[[int, str], None]) -> None:
+        """Call `cb(task_id, status)` whenever a task becomes done / failed /
+        cancelled. Inside a running loop the call is made in an executor
+        thread (a listener may block on an LLM); a listener that raises is
+        logged and ignored - it can never break the worker."""
+        if cb not in self._terminal_listeners:
+            self._terminal_listeners.append(cb)
+
+    def remove_terminal_listener(self, cb: Callable[[int, str], None]) -> None:
+        try:
+            self._terminal_listeners.remove(cb)
+        except ValueError:
+            pass
+
+    def _fire_terminal(self, task_id: int, status: str) -> None:
+        def _call(cb):
+            try:
+                cb(task_id, status)
+            except Exception as e:
+                print(f"[Worker] terminal listener failed: {e}")
+        listeners = list(self._terminal_listeners)
+        if not listeners:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        for cb in listeners:
+            if loop is None:
+                _call(cb)
+                continue
+            try:
+                self._listener_futures = [f for f in self._listener_futures
+                                          if not f.done()]
+                self._listener_futures.append(loop.run_in_executor(None, _call, cb))
+            except Exception as e:
+                print(f"[Worker] terminal listener dispatch failed: {e}")
+
+    async def drain_terminal_listeners(self) -> None:
+        """Await listener calls started so far (tests / orderly shutdown)."""
+        pending = [f for f in self._listener_futures if not f.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def stop(self) -> None:
         self._stop.set()
@@ -652,6 +699,7 @@ class TaskWorker:
     def _enqueue_terminal(self, task_id: int, status: str, goal: str) -> None:
         """Best-effort enqueue into the durable notification queue. Silent
         when no queue is wired — the voice/UI path has already fired."""
+        self._fire_terminal(task_id, status)
         q = self._notify_queue
         if q is None:
             return

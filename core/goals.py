@@ -146,13 +146,46 @@ def is_verified(res: Optional[CriterionResult]) -> bool:
     return bool(res and res.status == "verified" and (res.evidence or "").strip())
 
 
-def can_complete(criteria: Iterable[Criterion], results: dict) -> bool:
-    """The ONLY rule for status "completed": at least one required criterion
-    exists and every required criterion is verified with non-empty evidence."""
+# Tool-output-only checks. A tool that prints anything satisfies them, so they
+# prove that a tool RAN, not that the outcome HAPPENED ("a click is not success").
+_GENERIC_TOKENS = frozenset({
+    "ok", "okay", "done", "success", "successful", "successfully", "true", "yes",
+    "complete", "completed", "finished", "fine", "good", "sent", "saved", "created",
+    "error", "result", "output",
+})
+
+
+def is_weak_criterion(c: Criterion) -> bool:
+    """True when the criterion only inspects what a tool said about itself."""
+    if c.kind != "deterministic":
+        return False                      # judged: needs an independent judge + evidence
+    k = str((c.spec or {}).get("kind", "")).lower()
+    if k == "result_not_empty":
+        return True
+    if k == "result_contains":
+        needle = str((c.spec or {}).get("text", "")).strip().lower().strip(".!\"' ")
+        return len(needle) < 3 or needle in _GENERIC_TOKENS
+    return False
+
+
+def completion_gap(criteria: Iterable[Criterion], results: dict) -> Optional[str]:
+    """None when the run may be called completed; otherwise why not."""
     required = [c for c in criteria if c.required]
     if not required:
-        return False
-    return all(is_verified(results.get(c.id)) for c in required)
+        return "no required criteria"
+    if not all(is_verified(results.get(c.id)) for c in required):
+        return "a required criterion is not verified with evidence"
+    if all(is_weak_criterion(c) for c in required):
+        return ("only tool-output criteria were checked; no outcome-anchored criterion "
+                "(file/URL/page/exit code/independent judge) was verified")
+    return None
+
+
+def can_complete(criteria: Iterable[Criterion], results: dict) -> bool:
+    """The ONLY rule for status "completed": at least one required criterion
+    exists, every required criterion is verified with non-empty evidence, and at
+    least one required criterion is outcome-anchored (not just tool output)."""
+    return completion_gap(list(criteria), results) is None
 
 
 def derive_status(criteria: list, results: dict, *, blockers: Iterable[str] = (),

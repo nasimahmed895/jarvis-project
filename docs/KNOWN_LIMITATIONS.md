@@ -1,6 +1,6 @@
 # KNOWN_LIMITATIONS (2026-11-30)
 
-- **Nothing new is wired into the running app yet.** Provider router and cycle-2 engine modules are libraries with unit tests; `main.py` is unchanged. No end-user behaviour improvement is claimed.
+- **Only goal delegation is wired into the app** (8 lines in `main.py`, import-verified, never run live). The provider router is still unwired (`router_provider=None`), so judged criteria cannot be verified in the app and a goal with one is at best PARTIAL. No end-user improvement is claimed until it is exercised live.
 - **No live testing:** the app (voice, UI, Mac control, browser) was never launched in this effort; no provider API was called (no keys). Model ids/prices in `core/providers` are unverified guesses.
 - Provider "verify" sends the question + answer to a second vendor (privacy trade-off).
 - Circuit-breaker/latency state is in-memory only.

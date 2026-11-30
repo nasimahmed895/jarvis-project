@@ -5,7 +5,8 @@
 |---|---|---|
 | Original code + restored tests (baseline) | `python3 -m pytest` | 792 passed, **1 failed** (predictor calendar drift), 3 skipped |
 | After cycle-1 (predictor fix, safety, providers) | same | 909 passed, 4 skipped, 0 failed |
-| After cycle-2 units (approvals, goals, task engine) | same, run twice | **1202 passed, 4 skipped, 0 failed**, stable across both runs |
+| After cycle-2 units (approvals, goals, task engine) | same, run twice | 1202 passed, 4 skipped, 0 failed |
+| After goal delegation + outcome-anchored rule | same, run twice | **1277 passed, 4 skipped, 0 failed**, identical both runs; `tests/e2e` stable over 3 extra runs |
 
 Skips (4): 3 pre-existing; 1 live-network provider smoke test (requires `OPENAI_API_KEY`).
 Test files: 113 (104 restored + new). New tests this effort: ~410 (suite grew 792 → 1202).
@@ -16,7 +17,12 @@ During unit work one test (`test_confirm::test_resolve_notifies_jarvis_when_user
 2. **Cross-unit e2e** (real `TaskWorker` + real `confirm` + durable queue + `GoalStore`/`verify_goal`, fake dispatcher, tmp DBs): approve path → step awaiting → dependent blocked → approve → action runs → both steps done → task done; deny path → action not run, step failed, dependent cancelled, task failed, no replan; goal with file+result evidence → COMPLETED; same goal with evidence missing → failed. All pass. (First run failed because my harness gave the worker a different queue file than `confirm` used — harness error, not a defect; recorded because it shows the worker and confirm **must share one queue**.)
 3. Import check of all modified modules; CRLF audit (agents had stripped CRLF from 4 files in cycle 1 — caught and restored; cycle 2 files all LF as originally); secret grep of new modules (no key literals, no `api_keys.json` reads).
 
+4. **Weak-criteria probe (found a real hole):** a goal whose only criterion was `result_not_empty` or `result_contains "ok"` was accepted and could reach COMPLETED on any tool output. Fixed at the single gate (`goals.can_complete`): at least one verified outcome-anchored criterion (file/URL/page/exit code/independent judge) is now required; 14 new tests; report states why a run was not accepted.
+5. Headless `import main` OK (`QT_QPA_PLATFORM=offscreen`); real action discovery finds the `goal` tool (54 tools); `goal.delegate` = LVL2, `goal.status/report/list` = LVL1.
+
 ## Not tested / gaps
+- **App never launched; voice model has never called the `goal` tool.** Whether the live model uses it sensibly is unknown.
+- Criteria are proposed by the same model that executes (owner can supply them); the outcome-anchored rule limits but does not eliminate self-serving criteria.
 - No live provider call; no real HUD/Mail.app/pyautogui; no browser verifier kinds (`url_*`, `page_contains`) against a real browser; app never launched.
 - Confirm→worker linking uses a contextvar with a heuristic fallback (newest unlinked queue row) when a dispatcher hops threads; ambiguity with several simultaneous gated steps is only partly covered.
 - After app restart a pending approval cannot be approved (callable lost) — it expires and the step fails (by design, untested end-to-end through main.py).

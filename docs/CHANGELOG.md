@@ -1,5 +1,11 @@
 # CHANGELOG (dev/cycle-1, relative to backup/pre-cycle-1 = 38fa749)
 
+## Cycle 3 (partial) — goal delegation
+- `core/goal_runner.py` + `actions/goal.py`: delegate goal → criteria → feasibility → plan → worker → independent verification → evidence report; restart-safe `reconcile()`; worker terminal listeners; 8-line wiring in `main.py`.
+- `planner.commit_plan` race fix (worker could run step 1 / finalise the task before later steps were inserted).
+- COMPLETED now requires an outcome-anchored verified criterion (tool-output-only criteria cannot complete a goal).
+- 15 real end-to-end scenarios in `tests/e2e/`.
+
 ## Cycle 2 — core engine
 - **Approvals:** durable sqlite approval queue; `confirm` records/supersedes explicitly; worker parks `[CONFIRMATION_PENDING]` results as `awaiting_user` (dependents blocked, resolve/expire/rehydrate, no replan on denial). `finance`/`crm` classified per action; `classify_declared()` for business categories.
 - **Goal engine:** measurable acceptance criteria, feasibility check, resumable goal store, independent verification (different provider), evidence-based report; "completed" impossible without verified evidence.

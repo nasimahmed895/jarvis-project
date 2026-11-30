@@ -331,5 +331,13 @@ def _needs_from_owner(run, status: str, unresolved: list) -> list:
                      "accept self-verification.")
     if unresolved and status != "completed":
         needs.append("Review the unresolved criteria above: I could not prove them with evidence.")
+    try:
+        from core.goals import completion_gap
+        gap = completion_gap(run.criteria, run.results)
+    except Exception:
+        gap = None
+    if gap and run.criteria and not unresolved and status != "completed":
+        needs.append("Not accepted as COMPLETED: " + gap + ". Give me a checkable outcome "
+                     "(e.g. a file that must exist, a page that must show text).")
     seen: set = set()
     return [n for n in needs if not (n in seen or seen.add(n))]
