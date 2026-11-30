@@ -1080,6 +1080,16 @@ class JarvisLive(DispatchMixin):
             )
         )
 
+    def _offline_voice(self):
+        """P5-05: offline fallback tracker, created on first use (no model,
+        no engine is loaded here; see core/offline_voice.py)."""
+        fb = getattr(self, "_offline_fb", None)
+        if fb is None:
+            from core import offline_voice
+            fb = offline_voice.OfflineFallback(log=self.ui.write_log)
+            self._offline_fb = fb
+        return fb
+
     def request_reconnect(self, keep_context: bool = True, reason: str = ""):
         """Thread-safe: ask the run loop to tear down and rebuild the Live
         session. Called from the Qt thread. No-op until the async loop and
@@ -3047,6 +3057,10 @@ class JarvisLive(DispatchMixin):
                     asyncio.TaskGroup() as tg,
                 ):
                     self.session          = session
+                    try:                  # P5-05: leave offline mode on a live session
+                        self._offline_voice().success()
+                    except Exception:
+                        pass
                     self.audio_in_queue   = asyncio.Queue()
                     self.out_queue        = asyncio.Queue(maxsize=200)
                     self._turn_done_event = asyncio.Event()
@@ -3437,6 +3451,10 @@ class JarvisLive(DispatchMixin):
                     "ConnectionRefusedError", "OSError", "Cannot connect",
                 ))
                 if is_net_err:
+                    try:              # P5-05: offline notice after repeated failures
+                        self._offline_voice().failure(network=True)
+                    except Exception:
+                        pass
                     _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
                     self._conn_backoff = _conn_backoff
                     self.ui.write_log(

@@ -81,3 +81,13 @@ memory/mode.json
 # Phase 5 connectors: provider choice and local sandbox data (tokens live in the Keychain)
 memory/connectors.json
 memory/connectors/
+
+# Phase 5 release engineering: local backups (personal data, 0600 archives),
+# the stamped data version, and the MCP server config (may hold tokens in env)
+backups/
+memory/data_version.json
+config/mcp_servers.json
+
+# Phase 5 offline voice: owner settings and owner-downloaded models
+memory/voice_offline.json
+memory/models/
