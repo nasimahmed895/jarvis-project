@@ -179,12 +179,14 @@ def test_l2_live_goal_happy_path_writes_the_file_and_is_verified_on_evidence(liv
             {"text": f"The write tool output says it wrote to {env.target}", "kind": "judged"}]
     run = le.runner.delegate(goal, criteria=crit)
     record("l2_delegate", status=run.status, blockers=run.blockers[:3], executor=le.executor)
-    assert run.status == "executing", f"not started: {run.status} {run.blockers}"
+    # a fast live run can already be verifying / finished when delegate() returns
+    assert run.task_ids and run.status in ("executing", "verifying", "completed", "partial"), \
+        f"not started: {run.status} {run.blockers}"
     done = _closed(env, run.id)
     steps = tasks.task_steps(done.task_ids[0])
     record("l2_happy_path", final=done.status, steps=[(s["tool"], s["status"]) for s in steps],
            file_exists=env.target.exists(),
-           results={k: (v.status, v.verified_by, v.verifier) for k, v in done.results.items()},
+           results={k: (v.status, v.verified_by, v.verifier, v.evidence[:160]) for k, v in done.results.items()},
            providers=avail)
     assert env.target.exists() and "hello from jarvis" in env.target.read_text()
     assert done.results["c1"].status == "verified" and done.results["c1"].verifier == "code:file_exists"

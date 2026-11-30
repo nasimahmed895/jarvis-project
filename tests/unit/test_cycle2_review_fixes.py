@@ -235,3 +235,11 @@ def test_trust_actions_do_not_demand_browser_consent_first():
     import actions.browser_control as bc
     for a in ("trust_me", "trust_site", "untrust_site", "list_trusted_sites"):
         assert a in bc._NO_CONSENT_ACTIONS
+
+
+# --- found by the LIVE test: Gemini 2.5 thinking tokens ate the 400-token judge budget
+def test_judge_request_leaves_room_for_thinking_models():
+    from core import goals, verification
+    req = verification._judge_request(goals.Criterion("c1", "File /x exists and is big", "judged"), "obs")
+    assert req.max_tokens >= 1024
+    assert verification.JUDGE_MAX_TOKENS == req.max_tokens

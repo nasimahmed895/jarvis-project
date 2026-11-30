@@ -42,6 +42,7 @@ from core.goals import (
 MIN_CONFIDENCE = 0.7
 MAX_OBSERVATION_CHARS = 6000
 MAX_JUDGES_TRIED = 2
+JUDGE_MAX_TOKENS = 2048
 
 _JUDGE_SYSTEM = (
     "You are an independent verifier. You are given ONE acceptance criterion and "
@@ -161,7 +162,10 @@ def _judge_request(c: Criterion, observations: str):
     from core.providers.redact import redact
     obs = redact(observations)[-MAX_OBSERVATION_CHARS:]
     body = (f"<<<CRITERION\n{c.text}\nCRITERION>>>\n\n<<<OBSERVATIONS\n{obs}\nOBSERVATIONS>>>")
-    return ChatRequest([Message("user", body)], system=_JUDGE_SYSTEM, max_tokens=400,
+    # Generous on purpose: "thinking" models (Gemini 2.5) spend the output budget
+    # on reasoning first, and a verdict cut off mid-JSON is an unusable verdict
+    # (found by the live test: 400 tokens truncated every Gemini verdict).
+    return ChatRequest([Message("user", body)], system=_JUDGE_SYSTEM, max_tokens=JUDGE_MAX_TOKENS,
                        temperature=0.0, json_mode=True, task_type="reasoning")
 
 
