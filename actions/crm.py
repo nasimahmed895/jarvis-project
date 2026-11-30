@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from core import approval as _approval
 from core import crm as _crm
 
 
@@ -159,9 +160,18 @@ def crm(
             cid = int(params.get("id"))
         except (TypeError, ValueError):
             return "crm delete_contact: provide numeric 'id'."
-        if _crm.delete_contact(cid):
-            return f"Deleted contact #{cid}."
-        return f"Contact #{cid} not found."
+        row = _crm.get_contact(cid)
+        if row is None:
+            return f"Contact #{cid} not found."
+        def _do_delete(cid=cid) -> str:
+            if _crm.delete_contact(cid):
+                return f"Deleted contact #{cid}."
+            return f"Contact #{cid} not found."
+        return _approval.require(
+            "crm", {**params, "action": action},
+            title=f"Delete contact #{cid}",
+            detail=f"{row.get('name')} {row.get('email') or ''}".strip(),
+            run=_do_delete)
 
     if action == "list_contacts":
         tier = params.get("tier")

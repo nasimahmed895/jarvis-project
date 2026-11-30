@@ -14,6 +14,7 @@ import datetime as _dt
 from pathlib import Path
 from typing import Any
 
+from core import approval as _approval
 from core import payments as _pay
 
 
@@ -133,19 +134,45 @@ def payment(
             return ("payment confirm: provide 'confirmed_by' with a "
                     "proof string (e.g. 'user' once the HUD confirm "
                     "has fired). Never auto-confirm.")
-        try:
-            intent = _pay.confirm_intent(
-                iid, confirmed_by=confirmed_by,
-                expected_amount=_num(p.get("expected_amount")),
-                expected_currency=p.get("expected_currency") or None,
-                expected_payee=p.get("expected_payee") or None,
-                expected_purpose=p.get("expected_purpose") or None,
-            )
-        except LookupError as e:
-            return f"payment confirm: {e}"
-        except _pay.PaymentSecurityError as e:
-            return f"payment confirm: REFUSED — {e}"
-        return f"Confirmed — {_fmt_intent(intent)}"
+        # `confirmed_by` is a model-written string, so it proves nothing. The
+        # owner's on-screen confirmation is the only authority (LVL3), and it
+        # is bound to the intent exactly as stored right now.
+        intent = _pay.get_intent(iid)
+        if not intent:
+            return f"payment confirm: intent {iid} not found."
+        if intent["status"] != "prepared":
+            return f"Confirmed — {_fmt_intent(intent)}"   # no state regression
+        snapshot = {k: intent.get(k) for k in
+                    ("amount", "currency", "payee", "description", "provider")}
+        expected = dict(
+            expected_amount=_num(p.get("expected_amount")),
+            expected_currency=p.get("expected_currency") or None,
+            expected_payee=p.get("expected_payee") or None,
+            expected_purpose=p.get("expected_purpose") or None)
+
+        def _do_confirm(iid=iid, snapshot=snapshot, expected=expected,
+                        confirmed_by=confirmed_by) -> str:
+            cur = _pay.get_intent(iid)
+            if not cur or {k: cur.get(k) for k in snapshot} != snapshot:
+                return (f"payment confirm: REFUSED — intent #{iid} changed after "
+                        f"it was shown to the owner; nothing was confirmed.")
+            try:
+                done = _pay.confirm_intent(
+                    iid, confirmed_by=f"hud:{confirmed_by}"[:80], **expected)
+            except LookupError as e:
+                return f"payment confirm: {e}"
+            except _pay.PaymentSecurityError as e:
+                return f"payment confirm: REFUSED — {e}"
+            return f"Confirmed — {_fmt_intent(done)}"
+
+        return _approval.require(
+            "payment", {"action": "confirm", "id": iid, **snapshot},
+            title=(f"Confirm payment #{iid}: {intent.get('currency')} "
+                   f"{float(intent.get('amount', 0)):,.2f}"),
+            detail=(f"to {intent.get('payee') or '(no payee)'} — "
+                    f"{intent.get('description') or 'no description'} "
+                    f"[{intent.get('provider')}]"),
+            run=_do_confirm)
 
     if action == "verify":
         iid = _int(p.get("id"))

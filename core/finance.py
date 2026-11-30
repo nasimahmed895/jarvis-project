@@ -187,6 +187,12 @@ def list_expenses(*, category: str | None = None,
     return [dict(r) for r in rows]
 
 
+def get_expense(expense_id: int) -> dict | None:
+    with _LOCK:
+        row = _DB.execute("SELECT * FROM expenses WHERE id=?", (expense_id,)).fetchone()
+    return dict(row) if row else None
+
+
 def delete_expense(expense_id: int) -> bool:
     with _LOCK:
         res = _DB.execute("DELETE FROM expenses WHERE id=?", (expense_id,))
@@ -419,6 +425,12 @@ def add_bill(name: str, amount: float, due_date: str, *,
         )
         _DB.commit()
         return int(cur.lastrowid)
+
+
+def get_bill(bill_id: int) -> dict | None:
+    with _LOCK:
+        row = _DB.execute("SELECT * FROM bills WHERE id=?", (bill_id,)).fetchone()
+    return dict(row) if row else None
 
 
 def pay_bill(bill_id: int) -> bool:

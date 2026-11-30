@@ -61,7 +61,6 @@ _LVL1_READ_ONLY = frozenset({
 })
 
 _LVL3_IRREVERSIBLE = frozenset({
-    "payment",
     "computer_settings.shutdown", "computer_settings.restart",
     "computer_settings.sleep", "computer_settings.logout",
     "file_controller.delete", "file_controller.move_to_trash",
@@ -103,9 +102,21 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
     "goal": {
         1: frozenset({"status", "report", "list"}),
         # LVL2: delegate (starts a plan; the plan's own gated steps are
-        # still individually classified and gated) — and anything unknown.
+        # still individually classified and gated), cancel — and anything
+        # unknown.
+    },
+    # Payments: only `confirm` moves a payment intent toward money leaving, so
+    # it is the LVL3 step; but an unknown / missing action stays LVL3 (see
+    # _VERB_DEFAULT) because this tool must never fail open.
+    "payment": {
+        1: frozenset({"verify", "verify_recipient", "list", "history"}),
+        2: frozenset({"prepare", "cancel"}),
+        3: frozenset({"confirm"}),
     },
 }
+
+# Level for an unknown or missing action of a verb-dispatcher; LVL2 unless listed.
+_VERB_DEFAULT: dict[str, int] = {"payment": 3}
 
 # Business categories declared by a caller (see classify_declared).
 _DECLARED_LVL3 = frozenset({
@@ -157,6 +168,11 @@ def classify(tool: str, args: dict | None = None) -> Classification:
             return Classification(3, key, "irreversible / deletes or pays")
         if action in verbs.get(1, ()):
             return Classification(1, key, "read-only action")
+        if action in verbs.get(2, ()):
+            return Classification(2, key, "mutating but recoverable action")
+        default = _VERB_DEFAULT.get(tool, 2)
+        if default >= 3:
+            return Classification(3, key, "unknown action of a financial tool")
         return Classification(2, key, "mutating or unknown action")
     if key in _LVL3_IRREVERSIBLE or tool in _LVL3_IRREVERSIBLE:
         return Classification(3, key, "irreversible or financial")
@@ -212,6 +228,21 @@ def set_lvl2_auto(category: str, allow: bool) -> None:
     prefs[category] = bool(allow)
     _PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
     _PREFS_PATH.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+
+
+def require(tool: str, args: dict | None, *, title: str, detail: str,
+            run: Callable[[], str]) -> str:
+    """Single enforcement point for tool handlers that mutate state.
+
+    An action that classifies as LVL3 is parked behind the on-screen HUD
+    confirmation (fail closed when no HUD is bound) and `run` fires only after
+    the owner accepts; anything below LVL3 just runs. The handler passes the
+    SAME dict it dispatched on, so the classification the owner relies on is
+    the one that is enforced. Adding a verb to an LVL3 set therefore protects
+    every caller (voice, worker, goal run) with no further code."""
+    if classify(tool, args).level >= 3:
+        return gate(tool, args, title=title, detail=detail, run=run)
+    return run()
 
 
 def gate(tool: str, args: dict | None,

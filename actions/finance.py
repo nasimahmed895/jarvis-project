@@ -3,13 +3,16 @@ Finance action — expenses, invoices, subscriptions, budgets, bills.
 
 Thin wrapper over ``core/finance.py``. Everything is a local DB write;
 no payment execution, no external APIs. The confirm gate still catches
-anything the user explicitly wants protected via the trust-me flow.
+anything irreversible: `delete_expense` and `pay_bill` are LVL3 (core/approval.py)
+and run only after the owner accepts the on-screen confirmation — never in
+headless mode, never because the model said so, never because trust mode is on.
 """
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
+from core import approval as _approval
 from core import finance as _fin
 
 _CONNECTED = False
@@ -115,8 +118,18 @@ def finance(
         eid = _int(p.get("id"))
         if eid is None:
             return "finance delete_expense: provide numeric 'id'."
-        return (f"Deleted expense #{eid}." if _fin.delete_expense(eid)
-                else f"Expense #{eid} not found.")
+        row = _fin.get_expense(eid)
+        if row is None:
+            return f"Expense #{eid} not found."
+        def _do_delete(eid=eid) -> str:
+            return (f"Deleted expense #{eid}." if _fin.delete_expense(eid)
+                    else f"Expense #{eid} not found.")
+        return _approval.require(
+            "finance", {**p, "action": action},
+            title=f"Delete expense #{eid}",
+            detail=(f"{row.get('date')} {row.get('currency')} {float(row['amount']):,.2f} "
+                    f"[{row.get('category')}] {row.get('merchant') or ''}").strip(),
+            run=_do_delete)
 
     if action == "monthly_summary":
         s = _fin.monthly_summary(
@@ -271,9 +284,19 @@ def finance(
         bid = _int(p.get("id"))
         if bid is None:
             return "finance pay_bill: provide numeric 'id'."
-        return (f"Marked bill #{bid} paid."
-                if _fin.pay_bill(bid)
-                else f"Bill #{bid} not found or already paid.")
+        row = _fin.get_bill(bid)
+        if row is None or row.get("paid"):
+            return f"Bill #{bid} not found or already paid."
+        def _do_pay(bid=bid) -> str:
+            return (f"Marked bill #{bid} paid."
+                    if _fin.pay_bill(bid)
+                    else f"Bill #{bid} not found or already paid.")
+        return _approval.require(
+            "finance", {**p, "action": action},
+            title=f"Mark bill #{bid} as paid",
+            detail=(f"{row.get('name')} — {row.get('currency')} "
+                    f"{float(row['amount']):,.2f} due {row.get('due_date')}"),
+            run=_do_pay)
 
     if action == "upcoming_bills":
         days = _int(p.get("within_days"), 14) or 14
