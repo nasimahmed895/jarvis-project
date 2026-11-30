@@ -12,10 +12,14 @@ Install deps:  pip install fastapi "uvicorn[standard]" cryptography
 import asyncio
 import base64
 import hashlib
+import hmac
+import json
+import os
 import re
 import secrets
 import socket
 import string
+import threading
 import time
 from pathlib import Path
 
@@ -40,6 +44,115 @@ BASE_DIR    = Path(__file__).resolve().parent.parent
 STATIC_DIR  = Path(__file__).parent / "static"
 PORT        = 8000
 MAX_UPLOAD_MB = 500
+
+# ── Phase 0 / C2 security settings ───────────────────────────────────────────
+# Session (bearer) tokens expire; device (pairing) tokens last longer but are
+# revocable. Both are validated server-side on every request and socket.
+TOKEN_TTL_SECS        = int(os.environ.get("JARVIS_DASHBOARD_TOKEN_TTL", 12 * 3600))
+DEVICE_TOKEN_TTL_SECS = int(os.environ.get("JARVIS_DASHBOARD_DEVICE_TTL", 30 * 24 * 3600))
+MAX_BODY_BYTES        = 64 * 1024          # every non-upload request body
+LOOPBACK_HOST         = "127.0.0.1"
+_DASH_CFG_PATH        = BASE_DIR / "config" / "dashboard.json"
+
+
+def remote_access_requested() -> bool:
+    """Remote (LAN / Tailscale) access is OPT-IN. Off unless the owner sets
+    JARVIS_DASHBOARD_REMOTE=1 or {"remote": true} in config/dashboard.json.
+    Default: loopback only, no firewall changes."""
+    env = os.environ.get("JARVIS_DASHBOARD_REMOTE", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    try:
+        return bool(json.loads(_DASH_CFG_PATH.read_text(encoding="utf-8")).get("remote", False))
+    except Exception:
+        return False
+
+
+def bind_plan(remote_requested: bool, tls_available: bool) -> tuple:
+    """(host, remote_enabled, reason). Remote access is never served over
+    plain HTTP: without TLS the PIN, bearer token and session key would cross
+    the network in clear text, so the server falls back to loopback."""
+    if not remote_requested:
+        return LOOPBACK_HOST, False, "remote access not enabled (loopback only)"
+    if not tls_available:
+        return LOOPBACK_HOST, False, "remote access refused: TLS unavailable (loopback only)"
+    return "0.0.0.0", True, "remote access enabled over TLS"
+
+
+class _TokenStore:
+    """Server-side bearer tokens with expiry and revocation.
+
+    Behaves like the old `set[str]` for membership (`tok in store`), but a
+    token is only "in" the store while it is unexpired and unrevoked. Thread
+    safe (FastAPI handlers and the Qt thread may touch it)."""
+
+    def __init__(self, ttl: float):
+        self._ttl = float(ttl)
+        self._exp: dict[str, float] = {}
+        self._meta: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def issue(self, ttl: float | None = None, **meta) -> str:
+        tok = secrets.token_urlsafe(32)
+        self.add(tok, ttl=ttl, **meta)
+        return tok
+
+    def add(self, tok: str, ttl: float | None = None, **meta) -> None:
+        with self._lock:
+            self._exp[tok] = time.time() + (self._ttl if ttl is None else float(ttl))
+            self._meta[tok] = dict(meta)
+
+    def _valid_locked(self, tok: str) -> bool:
+        exp = self._exp.get(tok)
+        if exp is None:
+            return False
+        if exp <= time.time():
+            self._exp.pop(tok, None)            # expired: gone for good
+            self._meta.pop(tok, None)
+            return False
+        return True
+
+    def __contains__(self, tok) -> bool:
+        if not isinstance(tok, str) or not tok:
+            return False
+        with self._lock:
+            # constant-time compare is moot for a dict lookup of a 256-bit
+            # random value; the lookup itself leaks nothing useful.
+            return self._valid_locked(tok)
+
+    def meta(self, tok: str) -> dict:
+        with self._lock:
+            return dict(self._meta.get(tok, {})) if self._valid_locked(tok) else {}
+
+    def revoke(self, tok: str) -> bool:
+        with self._lock:
+            self._meta.pop(tok, None)
+            return self._exp.pop(tok, None) is not None
+
+    def revoke_where(self, pred) -> list:
+        with self._lock:
+            hit = [t for t, m in self._meta.items() if pred(t, m)]
+            for t in hit:
+                self._exp.pop(t, None)
+                self._meta.pop(t, None)
+            return hit
+
+    def revoke_all(self) -> list:
+        with self._lock:
+            toks = list(self._exp)
+            self._exp.clear()
+            self._meta.clear()
+            return toks
+
+    def discard(self, tok: str) -> None:
+        self.revoke(tok)
+
+    def __len__(self) -> int:
+        with self._lock:
+            now = time.time()
+            return sum(1 for e in self._exp.values() if e > now)
 
 
 def _make_uploads_dir() -> Path:
@@ -156,6 +269,7 @@ class _RateLimiter:
     POLICIES = {
         "api":   (60, 10.0),   # 10 req/s sustained, burst 60
         "login": (10,  1.0),   # 1  req/s sustained, burst 10 — brute-force guard
+                               # (/login, /auto-login, /api/device-login)
     }
 
     def __init__(self):
@@ -520,11 +634,16 @@ def _ensure_certs() -> bool:
             .sign(key, hashes.SHA256())
         )
 
-        key_p.write_bytes(key.private_bytes(
+        _pem = key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
             encryption_algorithm=serialization.NoEncryption(),
-        ))
+        )
+        import os as _os
+        # Created 0600 from the first byte (no world-readable window).
+        _fd = _os.open(str(key_p), _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o600)
+        with _os.fdopen(_fd, "wb") as _fh:
+            _fh.write(_pem)
         crt_p.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
         try:
@@ -540,6 +659,13 @@ def _ensure_certs() -> bool:
         return False
 
 
+def _public_error(e: BaseException) -> str:
+    """What a client is told about a server-side failure: the exception type
+    only. Messages can carry file paths, SQL or personal data."""
+    print(f"[Dashboard] request failed: {type(e).__name__}")
+    return "internal error"
+
+
 def _read(name: str) -> str:
     return (STATIC_DIR / name).read_text(encoding="utf-8")
 
@@ -550,8 +676,11 @@ class DashboardServer:
 
     def __init__(self):
         self._ip                          = _local_ip()
-        self._tokens: set[str]            = set()
+        self._tokens                      = _TokenStore(TOKEN_TTL_SECS)
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
+        self._ws_tokens: dict             = {}   # WebSocket → auth token (revocation closes it)
+        self._remote_enabled              = False
+        self._bind_host                   = LOOPBACK_HOST
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
         self._clients: set[WebSocket]     = set()
         self._history: list[dict]         = []
@@ -559,7 +688,7 @@ class DashboardServer:
         self._wake_callback               = None
         self._connect_callback            = None
         self._pending_keys: dict[str, float] = {}
-        self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
+        self._device_sessions: dict[str, dict] = {}  # device_token → {session_key, exp}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
         self._uploads_dir                 = UPLOADS_DIR
         self._login_html                  = _read("login.html")
@@ -582,15 +711,20 @@ class DashboardServer:
         certs = BASE_DIR / "config" / "certs"
         return (certs / "jarvis.key").exists() and (certs / "jarvis.crt").exists()
 
+    def remote_enabled(self) -> bool:
+        return self._remote_enabled
+
     def get_url(self) -> str:
         proto = "https" if self._ssl_enabled() else "http"
-        return f"{proto}://{self._ip}:{PORT}"
+        host = self._ip if self._remote_enabled else LOOPBACK_HOST
+        return f"{proto}://{host}:{PORT}"
 
     def get_manual_url(self) -> str:
         """URL for manual browser entry. When HTTPS active, points to alias port (also HTTPS)."""
-        if self._ssl_enabled():
-            return f"{self._ip}:{PORT + 1}"
-        return f"{self._ip}:{PORT}"
+        host = self._ip if self._remote_enabled else LOOPBACK_HOST
+        if self._ssl_enabled() and self._remote_enabled:
+            return f"{host}:{PORT + 1}"
+        return f"{host}:{PORT}"
 
     def _aes_key(self, session_key: str) -> bytes:
         if session_key not in self._aes_cache:
@@ -605,6 +739,54 @@ class DashboardServer:
             return _decrypt_cbc(self._aes_key(sk), enc_b64)
         except Exception:
             return None
+
+    # ── token lifecycle (Phase 0 / C2) ───────────────────────────────────
+
+    def _issue_session(self, session_key: str, device: str | None = None) -> str:
+        tok = self._tokens.issue(device=device or "")
+        self._token_keys[tok] = session_key
+        self._aes_key(session_key)
+        return tok
+
+    def _forget_tokens(self, toks) -> None:
+        for t in toks:
+            self._token_keys.pop(t, None)
+        live = set(self._token_keys.values())
+        for sk in [k for k in self._aes_cache if k not in live]:
+            self._aes_cache.pop(sk, None)
+
+    async def _close_sockets_for(self, toks) -> int:
+        toks = set(toks)
+        n = 0
+        for ws, t in list(self._ws_tokens.items()):
+            if t in toks:
+                n += 1
+                self._ws_tokens.pop(ws, None)
+                self._clients.discard(ws)
+                try:
+                    await ws.close(code=4001)
+                except Exception:
+                    pass
+        return n
+
+    async def revoke_everything(self) -> dict:
+        """Kill switch: every session token, device token and live socket."""
+        devices = len(self._device_sessions)
+        self._device_sessions.clear()
+        toks = self._tokens.revoke_all()
+        self._forget_tokens(toks)
+        closed = await self._close_sockets_for(toks)
+        self._pending_keys.clear()
+        return {"devices": devices, "sessions": len(toks), "sockets": closed}
+
+    def _device_valid(self, dev_tok: str) -> dict | None:
+        d = self._device_sessions.get(dev_tok) if dev_tok else None
+        if d is None:
+            return None
+        if d.get("exp", 0) <= time.time():
+            self._device_sessions.pop(dev_tok, None)
+            return None
+        return d
 
     # ── callbacks ────────────────────────────────────────────────────────
 
@@ -638,7 +820,7 @@ class DashboardServer:
         async def _rate_limit(request: "Request", call_next):
             path = request.url.path
             scope = None
-            if path == "/login":
+            if path in ("/login", "/auto-login", "/api/device-login"):
                 scope = "login"
             elif path.startswith("/api/"):
                 scope = "api"
@@ -650,7 +832,20 @@ class DashboardServer:
                         status_code=429,
                         headers={"Retry-After": "1"},
                     )
-            return await call_next(request)
+            # Body size cap (uploads have their own streamed limit).
+            if request.method in ("POST", "PUT", "PATCH", "DELETE") and path != "/api/upload":
+                try:
+                    clen = int(request.headers.get("content-length") or 0)
+                except ValueError:
+                    clen = MAX_BODY_BYTES + 1
+                if clen > MAX_BODY_BYTES:
+                    return JSONResponse({"error": "Request too large"}, status_code=413)
+            resp = await call_next(request)
+            resp.headers.setdefault("X-Frame-Options", "DENY")
+            resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+            resp.headers.setdefault("Referrer-Policy", "no-referrer")
+            resp.headers.setdefault("Cache-Control", "no-store")
+            return resp
 
         @app.post("/webhook/{name}")
         async def inbound_webhook(name: str, request: "Request"):
@@ -672,25 +867,34 @@ class DashboardServer:
                     {"error": "Unknown webhook"}, status_code=404,
                 )
             except Exception as e:
-                return JSONResponse(
-                    {"error": f"{type(e).__name__}: {e}"}, status_code=500,
-                )
+                print(f"[Dashboard] webhook {name!r} failed: {type(e).__name__}")
+                return JSONResponse({"error": "Webhook handler failed"}, status_code=500)
             if isinstance(result, dict):
                 return JSONResponse({"ok": True, "result": result})
             return JSONResponse({"ok": True, "result": str(result) if result is not None else None})
 
         @app.get("/health")
         async def health():
-            return JSONResponse({
-                "status":   "ok",
-                "uptime_s": round(time.time() - self._started_at, 1),
-                "clients":  len(self._clients),
-                "tokens":   len(self._tokens),
-            })
+            # Unauthenticated liveness only: no client/token counts.
+            return JSONResponse({"status": "ok"})
 
         def _auth(req: Request) -> bool:
             tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
             return bool(tok) and tok in self._tokens
+
+        def _origin_ok(ws) -> bool:
+            """Cross-site WebSocket hijacking guard: a browser always sends
+            Origin; it must name this host. Non-browser clients (no Origin)
+            still need a valid token."""
+            origin = ws.headers.get("origin")
+            if not origin:
+                return True
+            host = ws.headers.get("host", "")
+            try:
+                from urllib.parse import urlsplit
+                return urlsplit(origin).netloc.lower() == host.lower()
+            except Exception:
+                return False
 
         # serve CryptoJS from local cache, fallback to CDN redirect
         @app.get("/static/crypto.js")
@@ -724,15 +928,17 @@ class DashboardServer:
 
         @app.post("/login")
         async def login(req: Request):
-            body    = await req.json()
-            entered = str(body.get("pin", "")).strip().upper()
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "Bad request"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "Bad request"}, status_code=400)
+            entered = str(body.get("pin", "")).strip().upper()[:16]
             now     = time.time()
             if entered in self._pending_keys and self._pending_keys[entered] > now:
                 del self._pending_keys[entered]          # one-time use
-                tok = secrets.token_urlsafe(32)
-                self._tokens.add(tok)
-                self._token_keys[tok] = entered
-                self._aes_key(entered)                   # pre-derive & cache
+                tok = self._issue_session(entered)
                 if self._connect_callback:
                     self._connect_callback()
                 asyncio.create_task(self.broadcast(
@@ -747,6 +953,7 @@ class DashboardServer:
         async def auto_login(key: str = ""):
             """QR code target — validates one-time key, creates session, redirects phone."""
             now = time.time()
+            key = str(key or "").strip().upper()[:16]
             if not key or key not in self._pending_keys or self._pending_keys[key] <= now:
                 return HTMLResponse("""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
@@ -760,12 +967,10 @@ class DashboardServer:
 </div></body></html>""")
 
             del self._pending_keys[key]
-            tok     = secrets.token_urlsafe(32)
             dev_tok = secrets.token_urlsafe(32)
-            self._tokens.add(tok)
-            self._token_keys[tok] = key
-            self._aes_key(key)
-            self._device_sessions[dev_tok] = {"session_key": key}
+            tok     = self._issue_session(key, device=dev_tok)
+            self._device_sessions[dev_tok] = {"session_key": key,
+                                              "exp": time.time() + DEVICE_TOKEN_TTL_SECS}
 
             if self._connect_callback:
                 self._connect_callback()
@@ -797,14 +1002,14 @@ class DashboardServer:
                 body = await req.json()
             except Exception:
                 return JSONResponse({"ok": False}, status_code=400)
-            dev_tok = (body.get("device_token") or "").strip()
-            if not dev_tok or dev_tok not in self._device_sessions:
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False}, status_code=400)
+            dev_tok = str(body.get("device_token") or "").strip()[:128]
+            dev = self._device_valid(dev_tok)
+            if dev is None:
                 return JSONResponse({"ok": False}, status_code=401)
-            session_key = self._device_sessions[dev_tok]["session_key"]
-            tok = secrets.token_urlsafe(32)
-            self._tokens.add(tok)
-            self._token_keys[tok] = session_key
-            self._aes_key(session_key)
+            session_key = dev["session_key"]
+            tok = self._issue_session(session_key, device=dev_tok)
             if self._connect_callback:
                 self._connect_callback()
             asyncio.create_task(self.broadcast(
@@ -814,20 +1019,54 @@ class DashboardServer:
 
         @app.post("/api/revoke-devices")
         async def revoke_devices(req: Request):
-            """Invalidate all persistent device tokens (admin action)."""
+            """Kill switch: invalidate every device token AND every live session
+            token, and close every open socket (the caller is logged out too).
+            Before Phase 0 this cleared device tokens only and left all bearer
+            tokens working."""
             if not _auth(req):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            count = len(self._device_sessions)
-            self._device_sessions.clear()
-            return JSONResponse({"ok": True, "revoked": count})
+            out = await self.revoke_everything()
+            return JSONResponse({"ok": True, "revoked": out["devices"],
+                                 "sessions_revoked": out["sessions"],
+                                 "sockets_closed": out["sockets"]})
+
+        @app.post("/api/logout")
+        async def logout(req: Request):
+            """Revoke the caller's session token (and its device pairing when
+            `forget_device` is true). The token stops working immediately."""
+            tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            forget = False
+            try:
+                body = await req.json()
+                forget = isinstance(body, dict) and bool(body.get("forget_device"))
+            except Exception:
+                pass
+            dev = self._tokens.meta(tok).get("device") or ""
+            toks = [tok]
+            self._tokens.revoke(tok)
+            if forget and dev:
+                self._device_sessions.pop(dev, None)
+                toks += self._tokens.revoke_where(lambda t, m: m.get("device") == dev)
+            self._forget_tokens(toks)
+            await self._close_sockets_for(toks)
+            return JSONResponse({"ok": True})
 
         @app.post("/api/command")
         async def command(req: Request):
             if not _auth(req):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            body  = await req.json()
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"error": "Bad request"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "Bad request"}, status_code=400)
             token = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
             enc   = body.get("enc", "")
+            if not isinstance(enc, str):
+                return JSONResponse({"error": "Bad request"}, status_code=400)
             if enc:
                 text = self._decrypt(token, enc)
                 if text is None:
@@ -989,7 +1228,7 @@ class DashboardServer:
                 n = max(1, min(int(limit), 500))
                 return JSONResponse({"ok": True, "items": _t.list_tasks(limit=n)})
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         # ── Browser automation panel ──────────────────────────────────────
         # Surfaces: tasks whose plan touches the browser, the latest
@@ -1064,7 +1303,7 @@ class DashboardServer:
                     "screenshot": _latest_screenshot(),
                 })
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         @app.post("/api/data/browser/stop")
         async def data_browser_stop(req: Request):
@@ -1086,7 +1325,7 @@ class DashboardServer:
                         cancelled.append(r["id"])
                 return JSONResponse({"ok": True, "cancelled": cancelled})
             except Exception as e:
-                return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+                return JSONResponse({"ok": False, "error": _public_error(e)}, status_code=500)
 
         @app.get("/api/v1/metrics")
         async def v1_metrics(req: Request):
@@ -1133,7 +1372,7 @@ class DashboardServer:
                 items = [_summarise_task(_t, r) for r in rows]
                 return JSONResponse({"ok": True, "items": items})
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         @app.get("/api/v1/tasks/history")
         async def v1_tasks_history(req: Request, limit: int = 50,
@@ -1149,7 +1388,7 @@ class DashboardServer:
                 items = [_summarise_task(_t, r) for r in rows]
                 return JSONResponse({"ok": True, "items": items})
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         @app.get("/api/v1/tasks/{task_id}")
         async def v1_task_detail(req: Request, task_id: int):
@@ -1164,7 +1403,7 @@ class DashboardServer:
                 steps = _t.task_steps(int(task_id))
                 return JSONResponse({"ok": True, "task": t, "steps": steps})
             except Exception as e:
-                return JSONResponse({"error": str(e)}, status_code=500)
+                return JSONResponse({"error": _public_error(e)}, status_code=500)
 
         @app.get("/api/data/todos")
         async def data_todos(req: Request, limit: int = 200):
@@ -1186,7 +1425,7 @@ class DashboardServer:
                 cn.close()
                 return JSONResponse({"ok": True, "items": [dict(r) for r in rows]})
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         @app.get("/api/data/projects")
         async def data_projects(req: Request):
@@ -1229,7 +1468,7 @@ class DashboardServer:
                 items = _m.all_entries_for_ui()
                 return JSONResponse({"ok": True, "items": items})
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         @app.get("/api/data/journal")
         async def data_journal(req: Request, limit: int = 100):
@@ -1241,7 +1480,7 @@ class DashboardServer:
                 n = max(1, min(int(limit), 500))
                 return JSONResponse({"ok": True, "items": _j.read_recent(limit=n)})
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         # ── Memory edit/delete (user control) ─────────────────────────────
         # The HUD exposes read-only `/api/data/memory`; the dashboard needs
@@ -1257,7 +1496,7 @@ class DashboardServer:
                 body = await req.json()
             except Exception as e:
                 return JSONResponse({"ok": False,
-                                     "error": f"bad JSON: {e}"},
+                                     "error": "bad JSON"},
                                     status_code=400)
             category = (body.get("category") or "").strip()
             key = (body.get("key") or "").strip()
@@ -1272,7 +1511,7 @@ class DashboardServer:
                 _m.update_memory({category: {key: {"value": value}}})
                 return JSONResponse({"ok": True})
             except Exception as e:
-                return JSONResponse({"ok": False, "error": str(e)},
+                return JSONResponse({"ok": False, "error": _public_error(e)},
                                     status_code=500)
 
         @app.delete("/api/data/memory")
@@ -1299,7 +1538,7 @@ class DashboardServer:
                     _m.save_memory(mem)
                 return JSONResponse({"ok": True})
             except Exception as e:
-                return JSONResponse({"ok": False, "error": str(e)},
+                return JSONResponse({"ok": False, "error": _public_error(e)},
                                     status_code=500)
 
         # ── Predictions / risk / scenarios ────────────────────────────────
@@ -1322,7 +1561,7 @@ class DashboardServer:
                     "metrics": _p.metrics(category=category),
                 })
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         @app.post("/api/data/predictions/resolve")
         async def data_predictions_resolve(req: Request):
@@ -1332,7 +1571,7 @@ class DashboardServer:
                 body = await req.json()
             except Exception as e:
                 return JSONResponse({"ok": False,
-                                     "error": f"bad JSON: {e}"},
+                                     "error": "bad JSON"},
                                     status_code=400)
             try:
                 from core import predictions as _p
@@ -1343,7 +1582,7 @@ class DashboardServer:
                     actual_label=body.get("actual_label"))
                 return JSONResponse({"ok": True, "error_metric": err})
             except Exception as e:
-                return JSONResponse({"ok": False, "error": str(e)},
+                return JSONResponse({"ok": False, "error": _public_error(e)},
                                     status_code=500)
 
         @app.get("/api/data/risks")
@@ -1357,7 +1596,7 @@ class DashboardServer:
                     "items": [r.to_dict() for r in _risk.evaluate()],
                 })
             except Exception as e:
-                return JSONResponse({"ok": True, "items": [], "error": str(e)})
+                return JSONResponse({"ok": True, "items": [], "error": _public_error(e)})
 
         @app.post("/api/data/scenarios")
         async def data_scenarios(req: Request):
@@ -1367,7 +1606,7 @@ class DashboardServer:
                 body = await req.json()
             except Exception as e:
                 return JSONResponse({"ok": False,
-                                     "error": f"bad JSON: {e}"},
+                                     "error": "bad JSON"},
                                     status_code=400)
             try:
                 from core import scenarios as _sc
@@ -1400,7 +1639,7 @@ class DashboardServer:
                                      "error": f"unknown shape: {shape}"},
                                     status_code=400)
             except Exception as e:
-                return JSONResponse({"ok": False, "error": str(e)},
+                return JSONResponse({"ok": False, "error": _public_error(e)},
                                     status_code=500)
 
         @app.get("/api/data/contacts")
@@ -1493,16 +1732,20 @@ class DashboardServer:
         @app.websocket("/ws/phone-audio")
         async def phone_audio_ws(websocket: WebSocket, token: str = ""):
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not tok or tok not in self._tokens or not _origin_ok(websocket):
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
+            self._ws_tokens[websocket] = tok
             asyncio.create_task(self.broadcast(
                 {"type": "sys", "text": "Phone microphone live."}
             ))
             try:
                 while True:
                     data = await websocket.receive_bytes()
+                    if tok not in self._tokens:          # expired / revoked mid-stream
+                        await websocket.close(code=4001)
+                        break
                     try:
                         self._phone_audio_queue.put_nowait(
                             {"data": data, "mime_type": "audio/pcm"}
@@ -1512,6 +1755,7 @@ class DashboardServer:
             except WebSocketDisconnect:
                 pass
             finally:
+                self._ws_tokens.pop(websocket, None)
                 asyncio.create_task(self.broadcast(
                     {"type": "sys", "text": "Phone microphone stopped."}
                 ))
@@ -1559,7 +1803,8 @@ class DashboardServer:
                         dest.unlink(missing_ok=True)
                     except Exception:
                         pass
-                    return JSONResponse({"error": str(exc)}, status_code=500)
+                    print(f"[Dashboard] upload failed: {type(exc).__name__}")
+                    return JSONResponse({"error": "Upload failed"}, status_code=500)
 
                 asyncio.create_task(self.broadcast({
                     "type": "file_received",
@@ -1607,11 +1852,12 @@ class DashboardServer:
         @app.websocket("/ws")
         async def ws_ep(websocket: WebSocket, token: str = ""):
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not tok or tok not in self._tokens or not _origin_ok(websocket):
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
             self._clients.add(websocket)
+            self._ws_tokens[websocket] = tok
             for entry in self._history[-50:]:
                 try:
                     await websocket.send_json(entry)
@@ -1620,6 +1866,11 @@ class DashboardServer:
             try:
                 while True:
                     data = await websocket.receive_json()
+                    if tok not in self._tokens:          # expired / revoked mid-session
+                        await websocket.close(code=4001)
+                        break
+                    if not isinstance(data, dict):
+                        continue
                     if data.get("type") == "command":
                         enc = data.get("enc", "")
                         t   = self._decrypt(tok, enc) if enc else (data.get("text") or "").strip()
@@ -1631,6 +1882,7 @@ class DashboardServer:
                 pass
             finally:
                 self._clients.discard(websocket)
+                self._ws_tokens.pop(websocket, None)
 
         return app
 
@@ -1656,26 +1908,27 @@ class DashboardServer:
             print("[Dashboard] Run:  pip install fastapi 'uvicorn[standard]' cryptography")
             return
 
-        # Firewall setup runs in a thread — uvicorn starts immediately,
-        # no waiting for UAC dialogs or subprocess timeouts.
-        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
-
+        requested = remote_access_requested()
         # Generate the TLS pair on first run so no private key ships in the repo.
         _ensure_certs()
-
         use_ssl  = self._ssl_enabled()
+        host, self._remote_enabled, why = bind_plan(requested, use_ssl)
+        self._bind_host = host
+        print(f"[Dashboard] {why}")
         ssl_key  = BASE_DIR / "config" / "certs" / "jarvis.key"
         ssl_cert = BASE_DIR / "config" / "certs" / "jarvis.crt"
 
-        if use_ssl:
+        if self._remote_enabled:
+            # Firewall changes only when the owner opted into remote access.
+            # Runs in a thread — uvicorn starts immediately.
+            asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
             asyncio.create_task(self._serve_alias())
 
         cfg = uvicorn.Config(
-            self.app, host="0.0.0.0", port=PORT, log_level="warning",
+            self.app, host=host, port=PORT, log_level="warning",
             **({"ssl_keyfile": str(ssl_key), "ssl_certfile": str(ssl_cert)} if use_ssl else {}),
         )
 
-        proto = "https" if use_ssl else "http"
-        print(f"[Dashboard] {proto}://{self._ip}:{PORT}")
+        print(f"[Dashboard] {self.get_url()}")
         print("[Dashboard] Press 'Remote Control' in JARVIS UI to get the QR code.")
         await uvicorn.Server(cfg).serve()

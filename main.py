@@ -1082,6 +1082,14 @@ class JarvisLive:
                 "Run: pip install fastapi \"uvicorn[standard]\" cryptography"
             )
             return None
+        if not self._dashboard.remote_enabled():
+            # Phase 0 / C2: remote access is opt-in and TLS-only. The QR code
+            # would point at 127.0.0.1, which a phone cannot reach.
+            self.ui.write_log(
+                "SYS: Remote dashboard is local-only. To allow phone access, set "
+                "JARVIS_DASHBOARD_REMOTE=1 (or {\"remote\": true} in "
+                "config/dashboard.json), make sure TLS works, and restart JARVIS."
+            )
         key    = self._dashboard.new_key()
         url    = self._dashboard.get_url()
         manual = self._dashboard.get_manual_url()
@@ -2823,8 +2831,15 @@ class JarvisLive:
                     # has no desktop WAKE button — so it wakes JARVIS if asleep.
                     if self._wake_enabled and not self._awake:
                         self.wake(reason="remote command")
+                    # Tag the origin: a remote turn is not the owner at the
+                    # Mac. Gated actions still need the HUD (physical
+                    # presence); the tag lets the model say so instead of
+                    # promising remote execution.
                     await self.session.send_client_content(
-                        turns={"role": "user", "parts": [{"text": text}]},
+                        turns={"role": "user", "parts": [{"text":
+                            "[Remote dashboard command - the owner is not at "
+                            "the computer; any action that needs on-screen "
+                            "confirmation must wait for it] " + text}]},
                         turn_complete=True,
                     )
                     self.ui.write_log(f"[Web]: {text}")

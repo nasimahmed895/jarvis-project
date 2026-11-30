@@ -792,7 +792,12 @@ function connectWS(){
     pushHistory({type:'sys', text:'Remote session active.'});
     toast('Connected to JARVIS');
   };
-  ws.onclose = ()=>{
+  ws.onclose = (ev)=>{
+    if(ev && ev.code === 4001){            // token expired or revoked server-side
+      sessionStorage.removeItem('jarvis_token');
+      location.replace('/login');
+      return;
+    }
     setStatus('offline');
     pushHistory({type:'sys', text:'Connection lost — refresh to reconnect.'});
   };
@@ -2210,10 +2215,12 @@ Views.settings = async (host, my) => {
 async function revokeDevices(){
   if(!confirm('Revoke every paired device? You will need to re-scan QR on your phone.')) return;
   const r = await _authFetch('/api/revoke-devices',{method:'POST'});
-  if(r.ok){ toast('Devices revoked'); }
+  if(r.ok){ toast('All devices and sessions revoked'); setTimeout(()=>location.replace('/login'), 800); }
   else    { toast('Failed','err'); }
 }
-function logout(){
+async function logout(){
+  // Revoke server-side first: deleting the local copy alone left the token valid.
+  try{ await _authFetch('/api/logout',{method:'POST'}); }catch(_){}
   sessionStorage.removeItem('jarvis_token');
   sessionStorage.removeItem('jarvis_key');
   location.replace('/login');

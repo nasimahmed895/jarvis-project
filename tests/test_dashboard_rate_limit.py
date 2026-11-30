@@ -63,11 +63,8 @@ def client():
 def test_health_endpoint_returns_ok(client):
     r = client.get("/health")
     assert r.status_code == 200
-    data = r.json()
-    assert data["status"] == "ok"
-    assert isinstance(data["uptime_s"], (int, float))
-    assert data["clients"] == 0
-    assert data["tokens"] == 0
+    # Phase 0 / C2: unauthenticated liveness only - no client/token counts.
+    assert r.json() == {"status": "ok"}
 
 
 def test_login_endpoint_rate_limited(client):
