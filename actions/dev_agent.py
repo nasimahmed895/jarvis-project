@@ -285,8 +285,7 @@ def _open_vscode(project_dir: Path) -> bool:
     for cmd in vscode_candidates:
         try:
             subprocess.Popen(
-                [cmd, str(project_dir)],
-                shell=True,
+                [cmd, str(project_dir)],          # argv list, no shell (P2-05)
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL
             )

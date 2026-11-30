@@ -1,4 +1,5 @@
 import time
+import os
 import subprocess
 import platform
 import shutil
@@ -81,9 +82,9 @@ def _launch_windows(app_name: str) -> bool:
 
     if shutil.which(app_name) or shutil.which(app_name.split(".")[0]):
         try:
+            # No shell: app_name is model text ("notepad & del ...") - P2-05.
             subprocess.Popen(
-                app_name,
-                shell=True,
+                [shutil.which(app_name) or shutil.which(app_name.split(".")[0])],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -94,7 +95,9 @@ def _launch_windows(app_name: str) -> bool:
 
     if ":" in app_name:
         try:
-            subprocess.Popen(f"start {app_name}", shell=True)
+            # URI / protocol launch without a shell (os.startfile is the
+            # Windows equivalent of `start`, minus command parsing) - P2-05.
+            os.startfile(app_name)  # type: ignore[attr-defined]
             time.sleep(1.0)
             return True
         except Exception:

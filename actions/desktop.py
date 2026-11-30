@@ -81,6 +81,49 @@ def _build_sandbox() -> dict:
     return sandbox
 
 
+_MAX_REVIEWABLE_CODE = 1100          # the HUD banner shows up to 1200 chars
+_BANNED_CALLS = frozenset({
+    "exec", "eval", "compile", "open", "getattr", "setattr", "delattr", "globals",
+    "locals", "vars", "__import__", "input", "breakpoint", "help", "memoryview",
+    "type", "object", "super", "classmethod", "staticmethod", "property",
+})
+
+
+def validate_generated_code(code: str) -> str | None:
+    """Constrained interface for model-generated desktop code (Phase 2 /
+    P2-05). Returns a reason to refuse, or None when the code may be SHOWN
+    to the owner for approval. A restricted globals dict alone is not a
+    sandbox: dunder attribute walks (`().__class__.__subclasses__()`) escape
+    it, so any underscore-prefixed name or attribute is rejected outright,
+    as are imports and dynamic-execution builtins. The owner still approves
+    the full code on the HUD; nothing runs on validation alone."""
+    import ast
+    if len(code) > _MAX_REVIEWABLE_CODE:
+        return f"generated code is {len(code)} characters; too long to review in full"
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError as e:
+        return f"generated code does not parse ({e.msg})"
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return "generated code contains an import"
+        if isinstance(node, (ast.Global, ast.Nonlocal, ast.ClassDef, ast.AsyncFunctionDef,
+                             ast.Await, ast.Yield, ast.YieldFrom)):
+            return f"generated code uses {type(node).__name__}"
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            return f"generated code accesses a private attribute ({node.attr})"
+        if isinstance(node, ast.Name) and node.id.startswith("_"):
+            return f"generated code uses a private name ({node.id})"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in _BANNED_CALLS:
+            return f"generated code calls {node.func.id}()"
+        if isinstance(node, ast.Attribute) and node.attr in ("unlink", "rmdir", "rmtree",
+                                                               "remove", "write_text",
+                                                               "write_bytes", "rename", "replace"):
+            return f"generated code uses {node.attr}"
+    return None
+
+
 def _execute_generated_code(code: str, player=None) -> str:
     if not code or code.strip() == "UNSAFE":
         return _refused("This action cannot be performed safely.")
@@ -99,15 +142,22 @@ def _execute_generated_code(code: str, player=None) -> str:
     if _confirm is None or not _confirm.is_bound():
         return _refused("Desktop action refused: no confirmation interface is "
                 "available, so the generated code was not run.")
+    why = validate_generated_code(code)
+    if why:
+        return _refused(f"Desktop action refused: {why}.")
     return _confirm.request(
         key=f"desktop-exec-{hash(code) & 0xffff}",
-        title="Run generated desktop automation",
-        detail=code[:400] + ("…" if len(code) > 400 else ""),
+        title="Run generated desktop automation (review ALL of it)",
+        detail=code,                                  # the full code, never truncated
         run=lambda: _exec_generated(code),
+        tool="desktop_control", args={"code": code},
     )
 
 
 def _exec_generated(code: str) -> str:
+    why = validate_generated_code(code)          # re-checked at run time
+    if why:
+        return _refused(f"Desktop action refused: {why}.")
     sandbox      = _build_sandbox()
     output_lines = []
     sandbox["__builtins__"]["print"] = lambda *a: output_lines.append(" ".join(str(x) for x in a))
