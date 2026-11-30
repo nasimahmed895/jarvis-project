@@ -238,8 +238,45 @@ class TaskWorker:
                         error="(restarted after crash)",
                     )
                 elif step["status"] == "awaiting_user":
+                    if self._reask_after_restart(step):
+                        continue
                     self._await_deadline.setdefault(
                         step["id"], time.monotonic() + _AWAIT_FALLBACK_SECONDS)
+
+    def _reask_after_restart(self, step: dict) -> bool:
+        """P1.3 - a step parked by a PREVIOUS process cannot be approved (the
+        stored action died with that process). Instead of letting it expire,
+        expire its old approval rows ("restart") and put the step back to
+        'planned': the next dispatch goes through the real gates again, which
+        re-evaluate the stored arguments and raise a FRESH approval (new token,
+        new row, new args hash). Nothing runs without a new human decision.
+        Approvals raised by this process (e.g. a Live reconnect re-created the
+        worker) are left alone. Returns True when the step was re-queued."""
+        q = self._queue()
+        if q is None:
+            return False
+        try:
+            rows = q.all_for_step(step["id"])
+        except Exception:
+            return False
+        if not rows:
+            return False
+        if any(_confirm.issued_in_this_process(r["id"]) for r in rows):
+            return False                       # live in this process: not a restart
+        if any(r["status"] in ("approved", "consumed") for r in rows):
+            return False                       # decided before the restart: let the sweep/outcome settle it
+        for r in rows:
+            if r["status"] == "pending":
+                try:
+                    q.expire(r["id"])
+                except Exception:
+                    pass
+        _tasks.set_step_status(step["id"], "planned",
+                               error="(approval re-requested after restart)")
+        _journal.write("step_reask_after_restart", task_id=step["task_id"],
+                       step_id=step["id"], tool=step.get("tool"))
+        self._notify(f"SYS: '{step.get('verb')}' needs your approval again (JARVIS restarted).")
+        return True
 
     async def _tick(self) -> None:
         # Honor the emergency stop before anything else.

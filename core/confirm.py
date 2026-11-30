@@ -74,6 +74,11 @@ class _Pending:
 _pending: Optional[_Pending] = None
 _lock = threading.Lock()
 
+# Approval-queue ids raised by THIS process. After a restart, rows that are
+# not in here belong to a previous process: their run() closure is gone, so
+# they can never be honoured (Phase 1 / P1.3 re-asks instead).
+_issued_ids: set = set()
+
 # Set once at startup by main.py. Signature: (title, detail) -> None for show,
 # and () -> None for hide. Both are marshalled onto the Qt thread by the UI.
 _show_cb: Optional[Callable[[str, str], None]] = None
@@ -241,6 +246,7 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
                 category or "confirm", tool or key, summary=f"{title} — {detail}",
                 ttl=TIMEOUT_SECONDS, step_id=_step_ctx.get(),
                 args_hash=p.args_hash)
+            _issued_ids.add(p.approval_id)
         except Exception as e:
             p.approval_id = None
             _log(f"ERR: approval queue unavailable — {e}")
@@ -504,6 +510,10 @@ def pending_title() -> str:
         if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
             return ""
         return _pending.title
+
+
+def issued_in_this_process(approval_id) -> bool:
+    return approval_id in _issued_ids
 
 
 def pending_token() -> str:
