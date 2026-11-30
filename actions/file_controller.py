@@ -94,10 +94,43 @@ _SAFE_ROOTS: list[Path] = [
     Path.home(),
 ]
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# Never reachable through this tool, whatever the model asks: JARVIS's own
+# secrets and data stores (finance / CRM / payments / tasks / approvals are
+# sqlite files whose destructive verbs are gated elsewhere - overwriting or
+# trashing the file here would sidestep those gates) and credential folders.
+_PROTECTED_DIRS_PROJECT = ("config",)
+_PROTECTED_SUFFIXES = (".sqlite", ".sqlite-wal", ".sqlite-shm", ".db", ".db-wal", ".db-shm")
+_PROTECTED_NAMES = {".memory_key", "api_keys.json"}
+_PROTECTED_HOME_DIRS = (".ssh", ".aws", ".gnupg", ".config/gcloud", "Library/Keychains")
+
+
+def _is_protected_path(resolved: Path) -> bool:
+    try:
+        name = resolved.name.lower()
+        if name in _PROTECTED_NAMES or name.endswith(_PROTECTED_SUFFIXES):
+            return True
+        for d in _PROTECTED_DIRS_PROJECT:
+            root = (_PROJECT_ROOT / d).resolve()
+            if resolved == root or resolved.is_relative_to(root):
+                return True
+        home = Path.home().resolve()
+        for d in _PROTECTED_HOME_DIRS:
+            root = (home / d).resolve()
+            if resolved == root or resolved.is_relative_to(root):
+                return True
+    except Exception:
+        return True          # cannot tell -> treat as protected
+    return False
+
+
 def _is_safe_path(target: Path) -> bool:
-    """Is the given path inside _SAFE_ROOTS? If not, reject the operation."""
+    """Is the given path inside _SAFE_ROOTS and not a protected secret/store?
+    If not, reject the operation."""
     try:
         resolved = target.resolve()
+        if _is_protected_path(resolved):
+            return False
         return any(
             resolved == root.resolve() or resolved.is_relative_to(root.resolve())
             for root in _SAFE_ROOTS

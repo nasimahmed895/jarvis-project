@@ -23,8 +23,11 @@ def test_main_still_parses_and_wiring_lines_exist():
            and isinstance(c.func.value, ast.Name) and c.func.value.id == "goal_runner"]
     assert len(cfg) == 1
     kw = {k.arg: ast.unparse(k.value) for k in cfg[0].keywords}
+    # cycle 2: the real provider router + executor identity are wired in
     assert kw == {"declarations_provider": "self._all_declarations",
-                  "notify": "self.ui.write_log", "router_provider": "None"}
+                  "notify": "self.ui.write_log",
+                  "router_provider": "_gr_prov.get_router",
+                  "executor_provider_fn": "_gr_prov.executor_provider"}
     assert any(c.func.attr == "add_terminal_listener" and ast.unparse(c.func.value) == "self._worker"
                and ast.unparse(c.args[0]).endswith(".on_task_terminal") for c in _calls(tree))
     assert any("reconcile" in ast.unparse(c) for c in _calls(tree)

@@ -86,7 +86,7 @@ from core                      import reflection as agent_reflection
 from core                      import vectors as agent_vectors
 from core                      import session_store as agent_session
 from core.mcp_client            import MCPRegistry
-from core.worker               import TaskWorker
+from core.worker               import TaskWorker, run_in_thread
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
 from core.viseme               import VisemeStream
@@ -950,28 +950,27 @@ class JarvisLive:
         the outside is a footgun the planner should not reach for.
         """
         loop = asyncio.get_event_loop()
+        # Blocking tools run via run_in_thread so the worker-step context
+        # (unattended-step marker, approval->step linking) reaches the thread.
         if tool.startswith("mcp__") and self._mcp.has(tool):
-            return await loop.run_in_executor(
-                None,
+            return await run_in_thread(
                 lambda: self._mcp.call(tool, dict(args or {})),
             ) or "Done."
         if self._action_registry.has(tool):
             ctx = {"player": self.ui, "speak": self.speak,
                    "response": None, "session_memory": None}
-            return await loop.run_in_executor(
-                None,
+            return await run_in_thread(
                 lambda: self._action_registry.run(tool, dict(args or {}), ctx),
             ) or "Done."
         if self._plugin_registry.has(tool):
-            return await loop.run_in_executor(
-                None,
+            return await run_in_thread(
                 lambda: self._plugin_registry.run(
                     tool, dict(args or {}),
                     player=self.ui, session_memory=None,
                 ),
             ) or "Done."
         if tool == "system_status":
-            return str(await loop.run_in_executor(None, get_system_status))
+            return str(await run_in_thread(get_system_status))
         if tool == "recall_memory":
             return str(search_memory(args.get("query", ""), limit=8))
         if tool == "save_memory":
@@ -986,7 +985,7 @@ class JarvisLive:
             if str(args.get("action", "")).lower().strip() == "list":
                 items = undo_stack.history()
                 return "\n".join(items) if items else "nothing to undo"
-            return await loop.run_in_executor(None, undo_stack.undo_last)
+            return await run_in_thread(undo_stack.undo_last)
         raise RuntimeError(f"agent cannot dispatch tool {tool!r}")
 
     def plugin_say(self, instruction: str) -> None:

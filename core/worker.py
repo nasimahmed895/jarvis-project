@@ -16,6 +16,7 @@ Resilience:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import sqlite3
 import time
@@ -781,6 +782,17 @@ class TaskWorker:
             )
         except Exception as e:
             print(f"[Worker] notify enqueue failed: {e}")
+
+
+async def run_in_thread(fn: Callable[..., Any], *args: Any) -> Any:
+    """Run a blocking tool in the default executor WITH the caller's context.
+
+    `loop.run_in_executor` does not copy contextvars, so a tool dispatched from
+    a worker step would not see which step it belongs to: approvals could not
+    be linked to the step and "this is an unattended step" (trust mode is
+    ignored there) would be invisible. Tool dispatchers must use this."""
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(None, ctx.run, fn, *args)
 
 
 def _verify(spec: dict | None, result: Any, tool: str, args: dict,
