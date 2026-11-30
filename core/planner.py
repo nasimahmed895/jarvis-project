@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Iterable
 
-from core import gemini as _gem
+from core import llm_seam as _seam
 from core import tasks as _tasks
 
 
@@ -155,9 +155,7 @@ def plan_goal(goal: str,
         log(f"[Planner] planning goal: {goal[:80]}")
 
     # Short, cheap. Timeout bounded so the voice loop never stalls.
-    raw = _gem.as_json(
-        [system, user], tier=_gem.SMART, timeout_ms=30_000, default=None,
-    )
+    raw = _seam.call_json(user, system=system, tier="smart", timeout_ms=30_000)
     if raw is None:
         raise PlanError("planner returned nothing")
     return _validate(raw, tool_names)
@@ -257,9 +255,7 @@ def replan_from(task_id: int,
     if log:
         log(f"[Replanner] task {task_id}: re-plan after '{failed_step.get('verb','?')}'")
 
-    raw = _gem.as_json(
-        [system, user], tier=_gem.SMART, timeout_ms=30_000, default=None,
-    )
+    raw = _seam.call_json(user, system=system, tier="smart", timeout_ms=30_000)
     if raw is None:
         raise PlanError("replanner returned nothing")
     return _validate(raw, tool_names)

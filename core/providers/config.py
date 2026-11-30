@@ -38,6 +38,9 @@ class ProviderConfig:
     max_attempts: int = 3
     timeouts: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_TIMEOUTS))
     cooldowns: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_COOLDOWNS))
+    # Opt-in: route the agent stack's LLM calls (planner, goals) via the router
+    # instead of core.gemini. Off by default so behaviour is unchanged.
+    use_router_for_agents: bool = False
     warnings: list[str] = field(default_factory=list)
 
     def is_enabled(self, name: str) -> bool:
@@ -144,6 +147,13 @@ def parse_config(data: Any) -> ProviderConfig:
             cfg.max_attempts = ma
         else:
             warn.append("max_attempts: expected an integer 1..10; using default")
+
+    if "use_router_for_agents" in data:
+        flag = data["use_router_for_agents"]
+        if isinstance(flag, bool):
+            cfg.use_router_for_agents = flag
+        else:
+            warn.append("use_router_for_agents: expected true/false; using default")
 
     if "timeouts" in data:
         cfg.timeouts = _num_map(data["timeouts"], warn, "timeouts", DEFAULT_TIMEOUTS)

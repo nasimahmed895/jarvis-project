@@ -1,0 +1,178 @@
+"""
+LLM seam for the agent stack (planner, goal engine, verification).
+
+One tiny interface, two interchangeable backends:
+
+    call_json(prompt, *, tier="smart", system="", schema_hint=None) -> Any | None
+    call_text(prompt, *, tier="smart", system="", ...)               -> str
+
+  * default backend  - core.gemini, called exactly as the planner always did
+                       (`as_json([system, user], tier=..., timeout_ms=...)`).
+  * router backend   - core.providers.ProviderRouter, selected only when
+                       config/providers.json has "use_router_for_agents": true.
+
+Both return None / "" when the model is unavailable or the reply is not JSON;
+they never raise for provider trouble, so callers can fall back honestly
+("manual_required", "unverified") instead of inventing an answer.
+
+Nothing here reads config/api_keys.json. The router backend takes keys from
+environment variables only (see core/providers).
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Optional, Protocol
+
+DEFAULT_TIMEOUT_MS = 30_000
+
+
+class Backend(Protocol):
+    def json(self, prompt, *, tier: str, system: str, schema_hint: Optional[str],
+             timeout_ms: int) -> Any: ...
+
+    def text(self, prompt, *, tier: str, system: str, timeout_ms: int) -> str: ...
+
+
+# ---------------------------------------------------------------- helpers
+def _with_hint(prompt: str, schema_hint: Optional[str]) -> str:
+    if not schema_hint:
+        return prompt
+    return f"{prompt}\n\nReply with ONLY JSON matching this shape:\n{schema_hint}"
+
+
+def parse_json_loose(raw: str) -> Any:
+    """Parse JSON out of a reply that may be fenced or wrapped in prose.
+    Returns None when nothing parses."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    if "{" in raw and "}" in raw:
+        cand = raw[raw.find("{"): raw.rfind("}") + 1]
+    elif "[" in raw and "]" in raw:
+        cand = raw[raw.find("["): raw.rfind("]") + 1]
+    else:
+        return None
+    try:
+        return json.loads(cand)
+    except ValueError:
+        return None
+
+
+# --------------------------------------------------------------- backends
+class GeminiBackend:
+    """Existing behaviour: core.gemini, imported lazily at call time."""
+
+    def _contents(self, prompt, system: str):
+        if isinstance(prompt, (list, tuple)):
+            parts = list(prompt)
+        else:
+            parts = [prompt]
+        return ([system] if system else []) + parts
+
+    def json(self, prompt, *, tier, system, schema_hint, timeout_ms):
+        from core import gemini as _gem
+        if schema_hint and isinstance(prompt, str):
+            prompt = _with_hint(prompt, schema_hint)
+        return _gem.as_json(self._contents(prompt, system), tier=tier,
+                            timeout_ms=timeout_ms, default=None)
+
+    def text(self, prompt, *, tier, system, timeout_ms):
+        from core import gemini as _gem
+        return _gem.text(self._contents(prompt, system), tier=tier,
+                         timeout_ms=timeout_ms, default="")
+
+
+class RouterBackend:
+    """core.providers router. `router` may be injected (tests); otherwise the
+    default router is built lazily from config/providers.json + env keys."""
+
+    def __init__(self, router=None) -> None:
+        self._router = router
+
+    @property
+    def router(self):
+        if self._router is None:
+            from core.providers import build_default_router
+            self._router = build_default_router()
+        return self._router
+
+    def _chat(self, prompt, tier, system, timeout_ms, json_mode) -> str:
+        from core.providers import ChatRequest, Message
+        if isinstance(prompt, (list, tuple)):
+            prompt = "\n\n".join(str(p) for p in prompt)
+        req = ChatRequest([Message("user", str(prompt))], system=system or "",
+                          max_tokens=2048, temperature=0.2, json_mode=json_mode,
+                          task_type="reasoning" if tier == "smart" else "fast")
+        try:
+            return self.router.chat(req, timeout=timeout_ms / 1000.0).text or ""
+        except Exception as exc:   # ProviderError text is already redacted
+            print(f"[LLMSeam] router call failed: {type(exc).__name__}: {str(exc)[:160]}")
+            return ""
+
+    def json(self, prompt, *, tier, system, schema_hint, timeout_ms):
+        if isinstance(prompt, str):
+            prompt = _with_hint(prompt, schema_hint)
+        return parse_json_loose(self._chat(prompt, tier, system, timeout_ms, True))
+
+    def text(self, prompt, *, tier, system, timeout_ms):
+        return self._chat(prompt, tier, system, timeout_ms, False).strip()
+
+
+# ------------------------------------------------------------ selection
+_override: Optional[Backend] = None
+_gemini = GeminiBackend()
+_router_backend: Optional[RouterBackend] = None
+
+
+def set_backend(backend: Optional[Backend]) -> None:
+    """Force a backend (tests). `None` restores config-based selection."""
+    global _override
+    _override = backend
+
+
+def router_enabled() -> bool:
+    """True only when config/providers.json sets use_router_for_agents=true."""
+    try:
+        from core.providers.config import load_config
+        return bool(load_config().use_router_for_agents)
+    except Exception:
+        return False
+
+
+def get_backend() -> Backend:
+    global _router_backend
+    if _override is not None:
+        return _override
+    if router_enabled():
+        if _router_backend is None:
+            _router_backend = RouterBackend()
+        return _router_backend
+    return _gemini
+
+
+# ------------------------------------------------------------- public API
+def call_json(prompt, *, tier: str = "smart", system: str = "",
+              schema_hint: Optional[str] = None,
+              timeout_ms: int = DEFAULT_TIMEOUT_MS) -> Any:
+    """Ask the model for JSON. Returns the parsed value, or None."""
+    try:
+        return get_backend().json(prompt, tier=tier, system=system,
+                                  schema_hint=schema_hint, timeout_ms=timeout_ms)
+    except Exception as exc:
+        print(f"[LLMSeam] json call failed: {type(exc).__name__}: {str(exc)[:160]}")
+        return None
+
+
+def call_text(prompt, *, tier: str = "smart", system: str = "",
+              schema_hint: Optional[str] = None,
+              timeout_ms: int = DEFAULT_TIMEOUT_MS) -> str:
+    """Ask the model for text. Returns the reply, or ""."""
+    try:
+        if schema_hint and isinstance(prompt, str):
+            prompt = _with_hint(prompt, schema_hint)
+        return get_backend().text(prompt, tier=tier, system=system,
+                                  timeout_ms=timeout_ms) or ""
+    except Exception as exc:
+        print(f"[LLMSeam] text call failed: {type(exc).__name__}: {str(exc)[:160]}")
+        return ""
