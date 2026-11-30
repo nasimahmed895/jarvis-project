@@ -1343,6 +1343,11 @@ class JarvisLive(DispatchMixin):
                       + self._action_registry.get_tool_declarations()
                       + self._plugin_registry.get_tool_declarations()
                       + self._mcp.get_tool_declarations())
+        try:   # P4-03: the owner-selected mode limits the live tool list
+            from core import modes as _modes
+            _all_decls = _modes.filter_declarations(_all_decls)
+        except Exception:
+            pass
         _names = {(d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))
                   for d in _all_decls}
         sys_prompt = _render_prompt(sys_prompt, {
@@ -3162,6 +3167,20 @@ class JarvisLive(DispatchMixin):
                         self._worker.add_terminal_listener(_gr.on_task_terminal)
                         _gr.start_reconcile()   # single-flight: never a second sweep thread
                         startup_status.record("goal_runner", startup_status.OK)
+                        try:   # P4-05: goal trees advance on run-closed events
+                            from core import goal_tree as _gt
+                            _gt.connect(BASE_DIR / "memory" / "goal_tree.sqlite")
+                            _gr.add_close_listener(_gt.on_run_closed)
+                            from core import roles as _roles_mod
+                            _roles_mod.connect(BASE_DIR / "memory" / "roles.sqlite")
+                        except Exception as _gt_err:
+                            startup_status.record_exception("goal_trees", _gt_err)
+                        try:   # P4-03: a mode switch reconnects so the tool list follows
+                            from core import mode_events as _me
+                            _me.on_change(lambda _m: self.request_reconnect(
+                                keep_context=True, reason="mode changed"))
+                        except Exception:
+                            pass
                         # Review M2: say which vendors may receive planner prompts.
                         try:
                             from core import llm_seam as _seam
@@ -3189,6 +3208,14 @@ class JarvisLive(DispatchMixin):
                                 _sched.add_maintenance(
                                     lambda: agent_vectors.backfill_from_memory(load_memory(), limit=50),
                                     6 * 3600)
+                                # P4-05: node runtime limits
+                                from core import goal_tree as _gt_sweep
+                                _sched.add_maintenance(_gt_sweep.sweep, 300)
+                                # P4-04: proactive deadline monitoring (one alert
+                                # per overdue item per day, durable notification)
+                                from core import business as _biz_mod
+                                _biz_mod.connect(BASE_DIR / "memory" / "business.sqlite")
+                                _sched.add_maintenance(_biz_mod.deadline_monitor, 3600)
                                 _sched._jarvis_maint = True
                             _sched.start_background()
                             startup_status.record("scheduler", startup_status.OK)

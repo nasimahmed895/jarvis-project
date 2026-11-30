@@ -371,7 +371,9 @@ class TaskWorker:
                 timeout_s = step.get("timeout_s") or _tool_result.timeout_for(tool)
                 dispatched_at = time.time()
                 try:
-                    with _confirm.step_scope(sid):
+                    from core import roles as _roles
+                    _role = _roles.role_for_task(task_id)      # P4-02: owner-assigned role
+                    with _confirm.step_scope(sid), _roles.role_scope(_role):
                         if timeout_s and float(timeout_s) > 0:
                             result = await asyncio.wait_for(
                                 self._dispatch(tool, args),

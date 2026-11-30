@@ -107,6 +107,12 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
     "youtube_video": {
         1: frozenset({"summarize", "get_info", "trending"}),
     },
+    # roles / modes change what delegated work may do: changes are LVL3.
+    "role": {1: frozenset({"list", "describe"}), 3: frozenset({"create", "delete"})},
+    "team": {1: frozenset({"tree_status", "list"})},
+    "business": {1: frozenset({"status", "report", "overdue", "objectives", "finance",
+                               "projects", "followups"})},
+    "mode": {1: frozenset({"get", "list"}), 3: frozenset({"set"})},
     "schedule": {
         1: frozenset({"list", "history"}),
     },
@@ -141,7 +147,7 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
 }
 
 # Level for an unknown or missing action of a verb-dispatcher; LVL2 unless listed.
-_VERB_DEFAULT: dict[str, int] = {"payment": 3, "game_updater": 3}
+_VERB_DEFAULT: dict[str, int] = {"payment": 3, "game_updater": 3, "role": 3, "mode": 3}
 
 # Business categories declared by a caller (see classify_declared).
 _DECLARED_LVL3 = frozenset({

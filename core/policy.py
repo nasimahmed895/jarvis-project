@@ -76,6 +76,8 @@ SELF_GATED = frozenset({
     "browser_control.start_debug",
     "jobs.apply", "education.enroll",
     "credential.login",                  # approval.gate -> confirm at LVL3 (fails closed)
+    "role.create", "role.delete",        # actions/role.py approval.require
+    "mode.set",                          # actions/mode.py approval.require
 })
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -110,7 +112,7 @@ _grants: dict[str, Grant] = {}
 _grants_lock = threading.Lock()
 
 
-_UNATTENDED_FORBIDDEN = frozenset({"schedule", "goal", "agent"})
+_UNATTENDED_FORBIDDEN = frozenset({"schedule", "goal", "agent", "role", "mode", "team"})
 
 # Verbs that only stop or remove queued work: allowed during the emergency
 # stop so the owner can clear what would run after the reset (review L2).
@@ -124,6 +126,18 @@ def _killswitch_active() -> bool:
         return bool(killswitch.is_active())
     except Exception:
         return False
+
+
+def _tid_none() -> bool:
+    return _task_for_step() is None
+
+
+def _task_for_step():
+    try:
+        from core import taint
+        return taint.current_task_id()
+    except Exception:
+        return None
 
 
 # ----------------------------------------------------------------- policy file
@@ -168,6 +182,30 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
 
     if not tool or kind == UNKNOWN:
         return d(DENY, "unknown tool: not in any registry (deny by default)")
+    # P4-03: the owner-selected mode narrows the LIVE conversation's tools.
+    if att and _tid_none():
+        try:
+            from core import modes as _modes
+            m = _modes.current()
+            if not m.allows(tool):
+                return d(DENY, f"not available in {m.id} mode (the owner can switch modes)")
+        except Exception:
+            pass
+    # P4-02: a delegated task runs under the role the orchestrator assigned.
+    # The role is read from the task record, never from model arguments, and
+    # it can only NARROW what the policy below would allow.
+    try:
+        from core import roles as _roles
+        role = _roles.current_role()
+        if role is None:
+            role = _roles.role_for_task(_task_for_step())
+    except Exception:
+        role = None
+    if role is not None:
+        if not role.allows(tool, cls.key):
+            return d(DENY, f"outside the '{role.id}' role's allowed tools")
+        if cls.level > role.max_level:
+            return d(DENY, f"level {cls.level} exceeds the '{role.id}' role's limit")
     if not att and tool in _UNATTENDED_FORBIDDEN and cls.level >= 2:
         # Review H1: unattended steps (delegated / scheduled work) may not
         # create schedules or delegate further goals - that is how injected

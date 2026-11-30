@@ -346,6 +346,7 @@ _MODULE_OF = {
     "computer_settings.shutdown": "computer_settings",
     "browser_control.start_debug": "browser_control", "jobs.apply": "jobs",
     "education.enroll": "education", "credential.login": "credential",
+    "role.create": "role", "role.delete": "role", "mode.set": "mode",
 }
 
 

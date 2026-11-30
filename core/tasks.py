@@ -182,6 +182,9 @@ def _init_schema() -> None:
         # Phase 1 review H1/H2: prompt-injection taint per task, persisted
         # so it survives a restart and is inherited by tasks created from it.
         "ALTER TABLE tasks ADD COLUMN tainted_by TEXT DEFAULT NULL",
+        # Phase 4 / P4-02: the role a delegated task runs under (set by
+        # orchestration code, never by the model).
+        "ALTER TABLE tasks ADD COLUMN role TEXT DEFAULT NULL",
     ):
         try:
             _DB.execute(ddl)
@@ -276,6 +279,20 @@ def set_tainted(task_id: int, source: str) -> None:
         _DB.execute("UPDATE tasks SET tainted_by=COALESCE(tainted_by, ?) WHERE id=?",
                     (str(source)[:120], int(task_id)))
         _DB.commit()
+
+
+def set_role(task_id: int, role_id: str) -> None:
+    """Set once by the orchestrator; a task's role can never be changed."""
+    with _DB_LOCK:
+        _DB.execute("UPDATE tasks SET role=? WHERE id=? AND role IS NULL",
+                    (str(role_id), int(task_id)))
+        _DB.commit()
+
+
+def role_of(task_id: int) -> str | None:
+    with _DB_LOCK:
+        row = _DB.execute("SELECT role FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+    return (row["role"] if row else None) or None
 
 
 def tainted_by(task_id: int) -> str | None:

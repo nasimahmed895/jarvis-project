@@ -134,7 +134,21 @@ class GoalRunner:
         self._rec_again = False
         self._rec_stop = threading.Event()
         self._rec_starts = 0                    # threads actually started (observability/tests)
+        self._close_listeners: list = []        # fn(run) after a run is closed (P4-05)
         self._rec_errors: list = []
+
+    def add_close_listener(self, fn: Callable[[GoalRun], None]) -> None:
+        """Called with the final run after verification closes it (goal
+        trees advance on this event)."""
+        if fn not in self._close_listeners:
+            self._close_listeners.append(fn)
+
+    def _fire_closed(self, run: GoalRun) -> None:
+        for fn in list(self._close_listeners):
+            try:
+                fn(run)
+            except Exception as exc:
+                _log.error("goal close listener failed: %s", type(exc).__name__)
 
     def update_collaborators(self, **kwargs: Any) -> None:
         """Refresh the injectable providers of a live runner (reconnect path).
@@ -164,11 +178,18 @@ class GoalRunner:
     # --------------------------------------------------------------- delegate
     def delegate(self, goal: str, criteria: Optional[list] = None, *,
                  owner_confirms_single_provider: bool = False,
-                 executor_provider: Optional[str] = None) -> GoalRun:
+                 executor_provider: Optional[str] = None,
+                 role: Optional[str] = None) -> GoalRun:
         """Plan and start a goal. Returns the stored run (status "executing",
         "blocked" or "failed"). Raises ValueError only for an unusable goal
         string. Never executes anything unless criteria AND feasibility pass."""
         goal = self._clean_goal(goal)
+        if role:
+            from core import roles as _roles_chk
+            if _roles_chk.get(role) is None:      # before any model call
+                spec = _goals.manual_spec(goal, [])
+                spec.blockers.append(f"unknown role {role!r}")
+                return self._record_closed(spec, "blocked", executor_provider)
         if criteria:
             spec = _goals.manual_spec(goal, self._coerce_criteria(criteria))
         else:
@@ -183,6 +204,15 @@ class GoalRunner:
         except Exception as exc:
             decls = []
             spec.blockers.append(f"tool catalogue unavailable ({type(exc).__name__})")
+        role_obj = None
+        if role:
+            from core import roles as _roles
+            role_obj = _roles.get(role)
+            if role_obj is None:
+                spec.blockers.append(f"unknown role {role!r}")
+                return self._record_closed(spec, "blocked", executor_provider)
+            # P4-02: the planner only sees the role's tools.
+            decls = _roles.filter_declarations(role_obj, decls)
         if not decls:
             if not spec.blockers:
                 spec.blockers.append("no tools are available to plan with")
@@ -213,12 +243,18 @@ class GoalRunner:
         feas = _goals.assess_feasibility(spec, names | {"speak"}, steps=steps)
         if not feas.feasible:
             return self._record_closed(spec, "blocked", executor_provider)
+        if role_obj is not None and len(steps or []) > role_obj.max_steps:
+            spec.blockers.append(f"plan has {len(steps)} steps; role '{role_obj.id}' "
+                                 f"allows at most {role_obj.max_steps}")
+            return self._record_closed(spec, "blocked", executor_provider)
 
         provider = executor_provider or self._executor_provider()
         with self._lock:
             run = self.store.create(spec, executor_provider=provider)
             try:
-                task_id = self._planner.commit_plan(goal, steps)
+                from core import roles as _roles
+                with _roles.assign_on_create(role_obj.id if role_obj else None):
+                    task_id = self._planner.commit_plan(goal, steps)
             except Exception as exc:
                 self.store.set_blockers(run.id, list(run.blockers) + [
                     f"could not start the task: {_clip(exc, 300)}"])
@@ -339,6 +375,7 @@ class GoalRunner:
             status_override=override)
         final = store.get(run.id)
         self._announce(final)
+        self._fire_closed(final)
         return True
 
     def _announce(self, run: GoalRun) -> None:
