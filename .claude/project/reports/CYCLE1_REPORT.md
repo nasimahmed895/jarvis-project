@@ -117,5 +117,9 @@ Run the app from the dev worktree only if you accept the new refusals: `python3 
 ## R. Rollback
 Original `/Users/pcm1-v4/Desktop/root/project/jarvis-project` (branch agentick-mode, 38fa749) was never modified. Discard dev work: `git worktree remove ../jarvis-dev && git branch -D dev/cycle-1`. Restore from backup: `git clone /Users/pcm1-v4/Desktop/root/project/jarvis-backups/jarvis-pre-cycle-1.bundle` (verified) or the working-tree tgz (secrets excluded: `config/api_keys.json`, `config/certs`). Tag `backup/pre-cycle-1`.
 
+## Addendum (post-cycle, found during business-manager design review)
+- **Worker ignores `[CONFIRMATION_PENDING]`** (absent from worker.py/main.py): a worker plan step that calls a gated tool (e.g. `send_message`, desktop exec after cycle 1) is recorded as done while the user has not yet confirmed, and dependent steps continue. Cycle-1 gates stop the action but do not stop the plan. Fix planned in B0-2.
+- `approval.py` classifies all `finance` actions LVL1 (auto-run) by bare tool name; scheduler is not started by main.py. Both added to B0.
+
 ## Credential notice
 No temporary Gemini credential was present or used. If you provide one, it must be **revoked at the provider console** when testing ends — deleting the env var does not revoke it.

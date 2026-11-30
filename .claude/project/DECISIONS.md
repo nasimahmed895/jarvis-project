@@ -21,5 +21,10 @@ Context: commit 38fa749 deleted all 104 test files while its message mentioned o
 Decision: restore tests/ + pytest.ini on dev branch (793 pass baseline) so regressions are measurable.
 Consequences: owner should confirm the deletion was unintended before merge.
 
+## D-005 — Business Manager = roles on the existing brain, advisory-first, B0 hardening first
+Context: new core requirement (3 modes, 9 agents, workspaces, connectors, approvals, KPIs). Opus review of v1 design found the base cannot yet carry it (scheduler unwired, one-slot confirm, worker ignores pending, finance auto-run, no mode switch).
+Decision: see BUSINESS_MANAGER_DESIGN.md v2. Roles not agents; KPIs computed by code, narrative via slots; one workspace + 3 roles first; no callable connector stubs; isolation is logical only; B0 (hardening/wiring) precedes any business feature.
+Consequences: first business-visible output is ~2 cycles away; B0 also improves Personal mode.
+
 ## D-004 — Cycle-1 scope
 Decision: Phase 0, 1(partial), 2, plus high-severity safety fixes. Phases 3-8 are planned, not implemented. Trust-mode policy and Android/connectivity left for owner approval.

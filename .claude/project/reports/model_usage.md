@@ -11,5 +11,7 @@ Tokens as reported by harness; dollar cost not exposed.
 | Unit A providers | backend-developer | sonnet | 85,883 | 17 | 409 s | ok (needed no rework) |
 | Unit B safety | backend-developer | sonnet | 56,981 | 23 | 260 s | ok (CRLF line-ending rewrite caught + fixed by orchestrator) |
 
-Subagent total ≈ 442k tokens, 7 agents, 0 failed. Orchestrator: Sonnet 5.5. Opus/Fable/Haiku not used (no escalation needed; no unresolved hard problem). No API credits purchased; no Jarvis-runtime API calls.
+| Business design review (post-cycle-1) | Plan (read-only) | **opus** | 69,519 | 22 | 168 s | ok — found real errors in draft v1 |
+
+Subagent total (cycle 1 rows only) ≈ 442k tokens, 7 agents, 0 failed. Orchestrator: Sonnet 5.5. Opus/Fable/Haiku not used (no escalation needed; no unresolved hard problem). No API credits purchased; no Jarvis-runtime API calls.
 Tasks: 7 dispatched, 7 succeeded; 3 commits; 3 orchestrator corrections (CRLF, EOF byte, .gitignore journal rule).

@@ -2,7 +2,7 @@
 
 phase: cycle-1 COMPLETE — AWAITING OWNER APPROVAL (do not start cycle 2 automatically)
 last_completed_task: units A (providers) + B (safety) committed; full gates green (909 passed, 4 skipped)
-next_task: owner review of reports/CYCLE1_REPORT.md; approve cycle 2 scope
+next_task: owner review of reports/CYCLE1_REPORT.md + BUSINESS_MANAGER_DESIGN.md v2; approve cycle 2 (recommended: B0 hardening/wiring). Business design drafted, Opus-reviewed, revised; NO business code written.
 blocking: owner approval; temporary Gemini key not provided (live tests/bench not run)
 last_checkpoint: 2026-11-30
 
