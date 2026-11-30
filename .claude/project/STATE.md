@@ -1,15 +1,15 @@
 # State
 
-phase: cycle-1 COMPLETE — AWAITING OWNER APPROVAL (do not start cycle 2 automatically)
-last_completed_task: units A (providers) + B (safety) committed; full gates green (909 passed, 4 skipped)
-next_task: owner review of reports/CYCLE1_REPORT.md + BUSINESS_MANAGER_DESIGN.md v2; approve cycle 2 (recommended: B0 hardening/wiring). Business design drafted, Opus-reviewed, revised; NO business code written.
-blocking: owner approval; temporary Gemini key not provided (live tests/bench not run)
+phase: cycle-2 COMPLETE at library level — AWAITING OWNER REVIEW before integration into main.py (live behaviour change)
+last_completed_task: U1 approvals/awaiting_user, U2 goal engine, U3 task engine committed (c8b38a9, 34c59ed, c1a2b36); suite 1202 passed / 4 skipped (x2); cross-unit e2e passed
+next_task: cycle 3 = integrate engine into main.py behind flags; route finance/crm through gate(); live provider benchmark (needs owner key)
+blocking: owner decisions (trust mode, test-deletion intent, business answers); temporary Gemini key not provided (no live tests); main.py integration changes live behaviour -> wants owner go-ahead
 last_checkpoint: 2026-11-30
 
 ## Workspace
 - Protected original: /Users/pcm1-v4/Desktop/root/project/jarvis-project (agentick-mode @ 38fa749, untouched)
-- Dev worktree: /Users/pcm1-v4/Desktop/root/project/jarvis-dev (dev/cycle-1 @ 9e672bc)
+- Dev worktree: /Users/pcm1-v4/Desktop/root/project/jarvis-dev (dev/cycle-1)
 - Backup: /Users/pcm1-v4/Desktop/root/project/jarvis-backups/ ; tag backup/pre-cycle-1
 
 ## Resume
-Read reports/CYCLE1_REPORT.md, reports/model_usage.md, DECISIONS.md.
+Read docs/IMPLEMENTATION_STATUS.md, docs/TEST_REPORT.md, .claude/project/TASK_BOARD.md, DECISIONS.md.
