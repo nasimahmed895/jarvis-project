@@ -83,12 +83,19 @@ def build_auth_url(client_id: str, scopes: list[str], redirect_uri: str,
 class _Catcher(http.server.BaseHTTPRequestHandler):
     result: dict = {}
     expected_state = ""
+    rejected = 0
 
     def do_GET(self):                               # noqa: N802 (stdlib name)
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         state = (q.get("state") or [""])[0]
-        if not _rnd.compare_digest(state, type(self).expected_state):
-            type(self).result = {"error": "state mismatch (possible forged redirect)"}
+        if not _rnd.compare_digest(state.encode("utf-8", "replace"),
+                                   type(self).expected_state.encode("utf-8")):
+            # review L4: a stray or forged local request does not end the
+            # flow; keep waiting for Google's redirect until the deadline.
+            type(self).rejected += 1
+            self.send_response(400)
+            self.end_headers()
+            return
         elif "error" in q:
             type(self).result = {"error": q["error"][0][:80]}
         else:
@@ -106,7 +113,7 @@ def catch_redirect(state: str, timeout_s: int = 300,
                    on_ready: Optional[Callable[[str], None]] = None) -> dict:
     """One-shot loopback listener on 127.0.0.1 (random port). Calls
     on_ready(redirect_uri) once listening; returns {"code"} or {"error"}."""
-    handler = type("Catcher", (_Catcher,), {"result": {}, "expected_state": state})
+    handler = type("Catcher", (_Catcher,), {"result": {}, "expected_state": state, "rejected": 0})
     srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
     srv.timeout = 1
     redirect = f"http://127.0.0.1:{srv.server_address[1]}/"
@@ -118,7 +125,9 @@ def catch_redirect(state: str, timeout_s: int = 300,
             srv.handle_request()
     finally:
         srv.server_close()
-    return {**(handler.result or {"error": "timed out waiting for the browser"}),
+    return {**(handler.result or {"error": "timed out waiting for the browser"
+                                  + (f" ({handler.rejected} forged or stray request(s) ignored)"
+                                     if handler.rejected else "")}),
             "redirect_uri": redirect}
 
 
@@ -187,12 +196,20 @@ class TokenManager:
         self._session_only = None
         return "keychain"
 
+    def _post(self, url: str, data: dict):
+        """POST with the token-safe error contract (review L8): network
+        failures become ConnectorError naming only the exception type."""
+        try:
+            return self._session().post(url, data=data, timeout=HTTP_TIMEOUT_S)
+        except Exception as e:
+            raise ConnectorError(f"network error talking to Google: {e.__class__.__name__}") from None
+
     def exchange(self, code: str, verifier: str, redirect_uri: str) -> list[str]:
         c = self.client()
-        r = self._session().post(TOKEN_URL, data={
+        r = self._post(TOKEN_URL, {
             "code": code, "client_id": c["client_id"], "client_secret": c["client_secret"],
             "redirect_uri": redirect_uri, "grant_type": "authorization_code",
-            "code_verifier": verifier}, timeout=HTTP_TIMEOUT_S)
+            "code_verifier": verifier})
         body = _json(r)
         if r.status_code != 200 or "refresh_token" not in body:
             raise ConnectorError(f"token exchange failed ({r.status_code}: "
@@ -212,10 +229,9 @@ class TokenManager:
         if not tok:
             raise ConnectorError("Google is not connected; run scripts/connect_google.py")
         c = self.client()
-        r = self._session().post(TOKEN_URL, data={
+        r = self._post(TOKEN_URL, {
             "client_id": c["client_id"], "client_secret": c["client_secret"],
-            "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"},
-            timeout=HTTP_TIMEOUT_S)
+            "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"})
         body = _json(r)
         if r.status_code != 200 or "access_token" not in body:
             err = str(body.get("error", r.status_code))[:60]

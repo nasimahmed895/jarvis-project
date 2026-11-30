@@ -7,8 +7,10 @@ actions/google_calendar.py - Google Calendar through the provider layer
   free_slots        proposals for a meeting time     (LVL1, computes only)
   create / update   change the real calendar         (LVL3, owner on the HUD)
 
-Invitations are never emailed by JARVIS (sendUpdates=none). The HUD shows
-the exact event (and, for update, the current values next to the change).
+Invitations are never emailed by JARVIS (sendUpdates=none), but guests can
+still see the event and its description on their calendars, so the HUD
+shows the full description and attendees are refused while the context is
+tainted. The HUD shows the exact event (for update, current -> new).
 """
 from __future__ import annotations
 
@@ -31,9 +33,24 @@ def _window(p: dict, default_days: int = 7) -> tuple[str, str]:
     return iso(start), iso(end)
 
 
+def _one_line(v: str, n: int = 120) -> str:
+    """Event fields may come from other people (invites): never let them add
+    lines to the HUD detail or the model's view (review L7)."""
+    return " ".join(str(v or "").split())[:n]
+
+
+def _tainted() -> bool:
+    try:
+        from core import taint
+        tid = taint.current_task_id()
+        return bool(taint.active(tid) if tid is not None else taint.active())
+    except Exception:
+        return True                                   # cannot tell: be strict
+
+
 def _fmt(e: Event) -> str:
-    loc = f" @ {e.location[:60]}" if e.location else ""
-    return f"[{e.id}] {e.start} - {e.end}  {e.title[:80]}{loc}"
+    loc = f" @ {_one_line(e.location, 60)}" if e.location else ""
+    return f"[{e.id}] {e.start} - {e.end}  {_one_line(e.title, 80)}{loc}"
 
 
 def google_calendar(parameters: dict | None = None, **_kw) -> str:
@@ -70,12 +87,22 @@ def google_calendar(parameters: dict | None = None, **_kw) -> str:
                 return "The end must be after the start."
             attendees = [a for a in check_addresses(str(p.get("attendees") or ""),
                                                     required=False).split(", ") if a]
+            if attendees and _tainted():
+                # review H1: guests SEE the event and its description, so after
+                # outside content was read this could carry data out.
+                return ("Not done: attendees cannot be added after reading outside content "
+                        "(email, web, files). Create the event without attendees, or ask "
+                        "the owner to add them directly.")
             ev = Event(id="", title=title, start=iso(start), end=iso(end),
                        location=check_header(str(p.get("location") or ""), "location"),
                        description=str(p.get("description") or "")[:4000], attendees=attendees)
+            # review H1: everything written to the event is shown, including the
+            # description; attendees are told for what they are.
             detail = (f"Provider: {prov.name}\n{ev.title}\n{ev.start} - {ev.end}"
                       + (f"\nWhere: {ev.location}" if ev.location else "")
-                      + (f"\nAttendees (not emailed): {', '.join(attendees)}" if attendees else ""))
+                      + (f"\nAttendees (no email is sent, but they WILL see this event and "
+                         f"its description): {', '.join(attendees)}" if attendees else "")
+                      + (f"\n\nDescription:\n{ev.description}" if ev.description else ""))
             return _approval.require("google_calendar", {**p, "action": "create"},
                                      title="Add calendar event", detail=detail,
                                      run=lambda: "Created: " + _fmt(prov.create_event(ev)))
@@ -98,8 +125,8 @@ def google_calendar(parameters: dict | None = None, **_kw) -> str:
             e = parse_time(changes.get("end", cur.end))
             if e <= s:
                 return "The end must be after the start."
-            detail = (f"Provider: {prov.name}\nEvent: {cur.title} ({cur.start} - {cur.end})\n"
-                      + "\n".join(f"{k}: {getattr(cur, k)!s} -> {v}" for k, v in changes.items()))
+            detail = (f"Provider: {prov.name}\nEvent: {_one_line(cur.title)} ({cur.start} - {cur.end})\n"
+                      + "\n".join(f"{k}: {_one_line(getattr(cur, k))} -> {v}" for k, v in changes.items()))
             return _approval.require("google_calendar", {**p, "action": "update"},
                                      title="Change calendar event", detail=detail,
                                      run=lambda: "Updated: " + _fmt(prov.update_event(eid, changes)))

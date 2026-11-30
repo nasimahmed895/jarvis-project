@@ -15,9 +15,12 @@ child process, so the app's own memory does not grow.
 Fallback (OfflineFallback): after FAILS_TO_OFFLINE consecutive network
 failures of the Live session JARVIS enters offline mode, says so once
 (if TTS is enabled), and leaves it on the first successful connection.
-Offline mode understands only a few fixed local intents (LOCAL_INTENTS);
-the emergency stop is one of them, so it can be engaged by voice without
-the cloud. Everything else is answered with "I'm offline".
+
+NOT YET WIRED (review M2): transcribe() and handle_local() - the offline
+recognizer and its fixed intents (emergency stop, time, status) - are
+implemented and tested but no offline microphone listener calls them yet.
+Until one is wired and validated on the Mac, the spoken notice does not
+promise a voice emergency stop.
 
 Settings (memory/voice_offline.json, owner-editable):
     {"mode": "off" | "tts" | "full"}     default "tts"
@@ -197,9 +200,11 @@ class OfflineFallback:
         self._log("SYS: Cloud voice unreachable - offline mode "
                   f"({'speech notice only' if mode == 'tts' else mode}).")
         if mode in ("tts", "full"):
-            msg = ("I've lost my connection. I'll keep trying; you can still say "
-                   "'emergency stop'." if mode == "full" and stt_engine() else
-                   "I've lost my connection. I'll keep trying in the background.")
+            # review M2: no offline microphone listener is wired yet, so the
+            # notice must not promise a spoken emergency stop. Use the HUD
+            # STOP ALL button or Ctrl+Shift+K.
+            msg = ("I've lost my connection. I'll keep trying in the background. "
+                   "The stop button on screen still works.")
             say = self._announce or (lambda m: threading.Thread(
                 target=speak, args=(m,), daemon=True).start())
             try:

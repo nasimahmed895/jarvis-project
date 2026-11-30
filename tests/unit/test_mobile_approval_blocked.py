@@ -31,17 +31,26 @@ def test_a_phone_or_dashboard_approver_cannot_accept():
 
 def test_no_dashboard_route_can_resolve_an_approval():
     src = (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8")
-    routes = re.findall(r'@app\.(?:post|put|patch|delete|websocket)\("([^"]+)"', src)
+    # every routing form: decorators of any verb, either quote, add_api_route / api_route
+    routes = re.findall(r"""@app\.\w+\(\s*['"]([^'"]+)['"]""", src)
+    routes += re.findall(r"""(?:add_api_route|api_route|add_websocket_route)\(\s*['"]([^'"]+)['"]""", src)
+    assert len(routes) > 20                                       # the scan really saw the routes
     # (/api/data/predictions/resolve resolves a forecast, not an approval)
-    assert routes and not [r for r in routes if re.search(r"approv|confirm", r, re.I)]
-    assert "confirm.resolve(" not in src and "_confirm.resolve(" not in src
+    assert not [r for r in routes if re.search(r"approv|confirm", r, re.I)]
+    # no way to reach confirm.resolve from the dashboard, under any import form
+    assert not re.search(r"confirm\s*\.\s*resolve|from\s+core\.confirm\s+import|import\s+core\.confirm|"
+                         r"from\s+core\s+import\s+[^\n]*\bconfirm\b", src)
 
 
 def test_companion_app_has_no_approve_control():
     app = ROOT / "mobile" / "jarvis_companion" / "lib"
-    if not app.exists():
-        return
-    for f in app.rglob("*.dart"):
+    assert app.is_dir(), "companion app missing: this invariant must be re-pinned, not skipped"
+    files = list(app.rglob("*.dart"))
+    assert files
+    for f in files:
         s = f.read_text(encoding="utf-8")
-        # string literals naming an approval endpoint (comments may mention approval)
-        assert not re.search(r"""['"]/api/[^'"\s]*(approv|confirm)[^'"]*['"]""", s, re.I), f
+        code = re.sub(r"//[^\n]*", "", s)                         # comments may mention approval
+        lits = re.findall(r"""['"]([^'"]*)['"]""", code)
+        # any string literal (whole, or a fragment of a concatenated URL) naming approval
+        assert not [x for x in lits if re.search(r"approv|confirm(?!ation)|resolve", x, re.I)
+                    and ("/" in x or x.lower() in ("approve", "approval", "approvals", "resolve"))], f

@@ -50,11 +50,23 @@ class Draft:
     subject: str
     body: str
     cc: str = ""
+    bcc: str = ""
+    reply_to: str = ""
+    # Non-empty when the draft holds something the HUD cannot show faithfully
+    # (attachments, HTML, several text parts): such a draft is never sent by
+    # JARVIS (review M1).
+    unsendable: str = ""
+    # sha256 of the provider's FULL raw message when available (Gmail).
+    raw_sha: str = ""
 
     def fingerprint(self) -> str:
-        """Hash of exactly what would be sent; the HUD approval is bound to it."""
+        """Hash of exactly what would be sent; the HUD approval is bound to it.
+        For Gmail this is the hash of the complete raw RFC 822 message, so
+        any header, part or attachment change is detected."""
+        if self.raw_sha:
+            return self.raw_sha
         h = hashlib.sha256()
-        for part in (self.to, self.cc, self.subject, self.body):
+        for part in (self.to, self.cc, self.bcc, self.reply_to, self.subject, self.body):
             h.update(part.encode("utf-8"))
             h.update(b"\x00")
         return h.hexdigest()

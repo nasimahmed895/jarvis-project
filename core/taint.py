@@ -46,7 +46,7 @@ UNTRUSTED_SOURCES = {
     "flight_finder": None, "meeting_prep": None, "wait_for": None, "travel": None,
     "calendar_manager": frozenset({"list", "get", "search", "today", "upcoming", "find"}),
     "gmail": frozenset({"list", "search", "read"}),            # Phase 5 connectors
-    "google_calendar": frozenset({"list"}),
+    "google_calendar": frozenset({"list", "update"}),         # update echoes the event
     "computer_control": frozenset({"paste", "screen_find", "copy"}),
     "code_helper": frozenset({"screen_debug", "explain"}),
 }

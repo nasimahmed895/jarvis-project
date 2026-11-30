@@ -134,16 +134,46 @@ class GmailProvider:
         return Draft(id=res.get("id", ""), to=to, subject=subject, body=body, cc=cc)
 
     def get_draft(self, draft_id: str) -> Draft:
+        """The draft as Gmail would send it (format=raw), parsed locally. The
+        fingerprint covers the whole raw message (review M1)."""
         self.api.need("mail.draft")
-        res = self.api.call("GET", f"{GMAIL}/drafts/{_seg(draft_id)}", params={"format": "full"})
-        p = (res.get("message") or {}).get("payload") or {}
-        return Draft(id=res.get("id", draft_id), to=_hdr(p, "To"), cc=_hdr(p, "Cc"),
-                     subject=_hdr(p, "Subject"), body=_text_body(p))
+        res = self.api.call("GET", f"{GMAIL}/drafts/{_seg(draft_id)}", params={"format": "raw"})
+        raw_b64 = str((res.get("message") or {}).get("raw") or "")
+        try:
+            raw = base64.urlsafe_b64decode(raw_b64 + "=" * (-len(raw_b64) % 4))
+        except Exception:
+            raise ConnectorError("draft could not be decoded") from None
+        return parse_raw_draft(res.get("id", draft_id), raw)
 
     def send_draft(self, draft_id: str) -> str:
         self.api.need("mail.draft")
         res = self.api.call("POST", f"{GMAIL}/drafts/send", json_body={"id": draft_id})
         return str(res.get("id", ""))
+
+
+def parse_raw_draft(draft_id: str, raw: bytes) -> Draft:
+    import email
+    import hashlib
+    from email import policy as _policy
+    msg = email.message_from_bytes(raw, policy=_policy.default)
+    texts, problems = [], []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        ctype = part.get_content_type()
+        if part.get_content_disposition() == "attachment" or part.get_filename():
+            problems.append(f"attachment {str(part.get_filename() or ctype)[:60]}")
+        elif ctype == "text/plain":
+            texts.append(part.get_content())
+        else:
+            problems.append(f"{ctype} part")
+    if len(texts) != 1:
+        problems.append("no single plain-text body")
+    h = lambda n: " ".join(str(msg.get(n, "")).split())          # noqa: E731
+    return Draft(id=draft_id, to=h("To"), cc=h("Cc"), bcc=h("Bcc"), reply_to=h("Reply-To"),
+                 subject=h("Subject"), body=texts[0] if len(texts) == 1 else "",
+                 unsendable=", ".join(sorted(set(problems))),
+                 raw_sha=hashlib.sha256(raw).hexdigest())
 
 
 def _seg(v: str) -> str:

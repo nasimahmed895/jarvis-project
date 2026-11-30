@@ -10,7 +10,11 @@ actions/gmail.py - Gmail through the provider layer (Phase 5 / P5-01).
 Sending is bound to the draft: the HUD shows the draft's real recipients,
 subject and body as fetched from the provider, and the send runs only if the
 draft is unchanged at that moment (content hash). The model can never send
-text that was not shown to the owner. Sandbox mode sends nothing.
+text that was not shown to the owner: the fingerprint covers the provider's
+full raw message, the HUD shows every address header and the whole body,
+and drafts with attachments or HTML parts are refused. A small race remains
+between the final check and the provider's send call (the Gmail API has no
+conditional send). Sandbox mode sends nothing.
 """
 from __future__ import annotations
 
@@ -69,6 +73,9 @@ def gmail(parameters: dict | None = None, **_kw) -> str:
             if not did:
                 return "send needs draft_id (create a draft first; free text is never sent)."
             d = prov.get_draft(did)
+            if d.unsendable:
+                return (f"Not sent: draft {did} contains {d.unsendable}, which cannot be shown "
+                        f"in full for approval. Send it from Gmail yourself.")
             shown = d.fingerprint()
 
             def _do() -> str:
@@ -78,9 +85,12 @@ def gmail(parameters: dict | None = None, **_kw) -> str:
                 sid = prov.send_draft(did)
                 where = " (SANDBOX outbox, nothing left this Mac)" if prov.name == "sandbox" else ""
                 return f"Sent draft {did} to {d.to}; message id {sid}{where}."
+            # The FULL message is shown (the HUD detail scrolls); every
+            # address header is listed (review M1).
             detail = (f"Provider: {prov.name}\nTo: {d.to}" + (f"\nCc: {d.cc}" if d.cc else "")
-                      + f"\nSubject: {d.subject}\n\n{d.body[:1200]}"
-                      + ("..." if len(d.body) > 1200 else ""))
+                      + (f"\nBcc: {d.bcc}" if d.bcc else "")
+                      + (f"\nReply-To: {d.reply_to}" if d.reply_to else "")
+                      + f"\nSubject: {d.subject}\n\n{d.body}")
             return _approval.require("gmail", {"action": "send", "draft_id": did},
                                      title="Send email", detail=detail, run=_do)
         return "Unknown action. Use: status | list | search | read | draft | send."

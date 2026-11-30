@@ -135,17 +135,30 @@ def test_auth_url_uses_pkce_and_loopback_and_no_secret():
     assert "client_secret" not in url and "csec" not in url
 
 
-@pytest.mark.parametrize("state,expect", [("good", "code"), ("forged", "error")])
-def test_loopback_catch_checks_state(state, expect):
+def test_loopback_catch_ignores_forged_requests_and_takes_the_real_one():
     def browser(redirect):
         def go():
             time.sleep(0.05)
-            urllib.request.urlopen(f"{redirect}?code=abc&state={state}", timeout=3).read()
+            for st in ("forged", "%C3%A9", "good"):              # stray, non-ASCII, real
+                try:
+                    urllib.request.urlopen(f"{redirect}?code=c-{st}&state={st}", timeout=3).read()
+                except Exception:
+                    pass
         threading.Thread(target=go, daemon=True).start()
     res = oauth.catch_redirect("good", timeout_s=5, on_ready=browser)
-    assert expect in res and res["redirect_uri"].startswith("http://127.0.0.1:")
-    if expect == "code":
-        assert res["code"] == "abc"
+    assert res.get("code") == "c-good" and res["redirect_uri"].startswith("http://127.0.0.1:")
+
+
+def test_loopback_times_out_when_only_forged_requests_arrive():
+    def browser(redirect):
+        def go():
+            try:
+                urllib.request.urlopen(f"{redirect}?code=x&state=bad", timeout=3)
+            except Exception:                                     # 400 is expected
+                pass
+        threading.Thread(target=go, daemon=True).start()
+    res = oauth.catch_redirect("good", timeout_s=2, on_ready=browser)
+    assert "code" not in res and "1 forged" in res["error"]
 
 
 def test_exchange_keeps_token_in_keychain_and_records_granted_scopes():
@@ -379,7 +392,7 @@ def test_calendar_tool_proposes_without_writing_and_creates_only_after_approval(
     assert json.loads(sandbox_mode.read_text())["events"] == before
     gc.google_calendar({"action": "create", "title": "Kickoff", "start": "2026-12-02 10:00",
                         "duration_min": 30, "attendees": "alice@example.com"})
-    assert "Kickoff" in hud[0][1] and "not emailed" in hud[0][1]
+    assert "Kickoff" in hud[0][1] and "WILL see this event" in hud[0][1]
     assert len(json.loads(sandbox_mode.read_text())["events"]) == len(before)   # still pending
     _approve()
     assert _wait(lambda: len(json.loads(sandbox_mode.read_text())["events"]) == len(before) + 1)

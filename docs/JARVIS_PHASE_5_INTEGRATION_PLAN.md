@@ -32,9 +32,9 @@ The full-access `https://mail.google.com/` scope is never requested (a test pins
 |---|---|---|
 | gmail status/list/search/read | 1 | none; output wrapped as UNTRUSTED and taints the context |
 | gmail draft | 2 | central policy; ASK while tainted |
-| gmail send | 3 | HUD shows the draft fetched from the provider; the send re-checks the draft fingerprint |
-| calendar status/list/free_slots | 1 | none (list is untrusted) |
-| calendar create/update | 3 | HUD shows the event (update: current → new) |
+| gmail send | 3 | HUD shows the draft fetched as a raw message: every address header (incl. Bcc and Reply-To) and the whole body. The send re-checks the raw-message sha256. Drafts with attachments or HTML parts are refused |
+| calendar status/list/free_slots | 1 | none (list and update output are untrusted) |
+| calendar create/update | 3 | HUD shows the event, including the full description (update: current → new). Attendees are refused while tainted, because guests see the event even though no email is sent |
 | unknown action | 3 | fail closed |
 
 No built-in role can draft or send mail. Roles may list calendars and propose slots.
@@ -75,7 +75,7 @@ No built-in role can draft or send mail. Roles may list calendars and propose sl
   - `off`;
   - `tts` (default: speak the outage notice once, with macOS `say`);
   - `full` (adds whisper.cpp speech recognition once the owner installs it). The STT recognizer is implemented but not yet wired to the live microphone loop.
-- **Offline intents:** emergency stop, time, status. Nothing else runs offline.
+- **Offline intents:** emergency stop, time and status are implemented and tested. They are **not wired to an offline microphone listener yet**, so the spoken notice does not promise a voice stop; use the HUD STOP ALL button or Ctrl+Shift+K.
 - **Real validation:**
   - V5-07: turn off Wi-Fi during a session; the notice is spoken once; turn it back on; "Cloud voice is back" appears.
   - V5-08: re-run `scripts/bench_offline_voice.py` in a normal login session. This session measured `say` with a fixed 6–12 s delay at 5–9% CPU, which looks like the sandbox, not synthesis cost.
