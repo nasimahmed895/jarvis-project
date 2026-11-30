@@ -53,7 +53,11 @@ Definitions:
 | Headless self-test (P3-04) | ✅ | ✅ | — | ✅ 11/11 (dev Mac, offscreen) | ✗ | |
 | macOS CI (P3-05) | ✅ | ✅ (config test) | — | — | ✗ | never run (nothing pushed) |
 | Memory backfill / router auto / reflection hourly (P3.7–P3.9) | ✅ | ✅ | — | — | ✗ | |
-| Business Manager, roles, connectors, Android, offline voice | ✗ | ✗ | ✗ | ✗ | ✗ | Phases 4–5 |
+| Role registry + policy enforcement (P4-01/02) | ✅ | ✅ | ✅ (real GoalRunner/worker/policy, fake model) | — | ✗ | `test_roles_modes.py`, `e2e/test_role_scoped_goals.py`; security reviewed |
+| Mode selector (P4-03) | ✅ | ✅ | — | — | ✗ | Live reconnect pending |
+| Business Manager: objectives, overdue, digest, reports (P4-04/06) | ✅ | ✅ | — | — | ✗ | `test_business_manager.py` |
+| Goal trees / sub-agents (P4-05) | ✅ | ✅ (FakeRunner) | — | — | ✗ | `test_goal_tree.py`; start/cancel races verified by script only |
+| Connectors, Android, offline voice | ✗ | ✗ | ✗ | ✗ | ✗ | Phase 5 |
 
 ## Pending real-Mac validation (final stage)
 
@@ -112,6 +116,16 @@ Each item lists the procedure source. Nothing here is complete.
 | V3-06 | First GitHub CI run on 3.12/3.13/3.14 | push (owner permission) |
 | V3-07 | Planner through the router with a Keychain-stored second key | paid key |
 | V3-08 | Reflection and memory backfill after a day of uptime | Mac uptime |
+### Added by Phase 4
+| ID | Check | Needs |
+|---|---|---|
+| V4-01 | "Switch to business mode": HUD approval, session reconnects, Live tool list matches the mode | Mac, voice |
+| V4-02 | `team delegate` with `research_analyst` on a real question: plan stays in the role, verified result | Mac, model |
+| V4-03 | `research_report` goal tree end to end (research → analysis → report) | Mac, model, time |
+| V4-04 | `business report` on the owner's real projects, finance and CRM data; owner checks every figure | owner data |
+| V4-05 | Deadline digest arrives once on the HUD and the phone | Mac, phone |
+| V4-06 | Emergency stop during a running tree: nothing new starts | Mac |
+
 | **ACTION** | **Rotate the Gemini API key** (a real key was printed in test output during Phase 3; see the Phase 3 security audit) | owner |
 
 ## Change log
@@ -119,3 +133,4 @@ Each item lists the procedure source. Nothing here is complete.
 - 2026-11-30: Phase 1 rows and V1 checks (`dev/phase-1`).
 - 2026-11-30: Phase 2 rows and V2 checks (`dev/phase-2`).
 - 2026-11-30: Phase 3 rows and V3 checks (`dev/phase-3`).
+- 2026-11-30: Phase 4 rows and V4 checks (`dev/phase-4`).

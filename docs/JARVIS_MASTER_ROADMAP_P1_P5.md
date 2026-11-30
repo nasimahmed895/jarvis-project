@@ -92,6 +92,8 @@ Goal: maintainable, observable, efficient on an 8 GB M1, with the open security 
 
 Goal: the owner delegates business goals to role-based agents that act inside policy, with no external accounts yet.
 
+**Status (2026-11-30):** P4.2–P4.5 IMPLEMENTED and tested on `dev/phase-4` (see `JARVIS_PHASE_4_COMPLETION_REPORT.md`); P4.1 not done (no migration needed yet); live checks pending (V4-xx).
+
 | ID | Task | Exit | Pending | Effort |
 |---|---|---|---|---|
 | P4.1 | Instance-based CRM and finance stores (B0-6 prerequisite) | Migration tests; old data preserved | migration of the real data (backup first) | M |
