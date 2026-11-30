@@ -1,0 +1,56 @@
+name: macos
+
+# Phase 3 / P3-05. The product target is macOS on Apple silicon, so this is
+# the authoritative CI: full requirements (PyQt6 runs offscreen), the whole
+# test suite, the headless self-test and a correctness lint.
+#
+# Supported Python versions are established by THIS matrix, not assumed:
+# 3.14 is verified locally (full suite green on the M1 dev machine); 3.12 and
+# 3.13 are "pending first CI run" until this workflow has passed for them.
+
+on:
+  push:
+    branches: [main, "dev/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-14            # Apple silicon (arm64), like the target Mac
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      JARVIS_LOG_LEVEL: WARNING
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest ruff
+          python -m pip check
+
+      - name: Lint (syntax errors, undefined names)
+        run: python -m ruff check --select E9,F63,F7,F82 --no-cache .
+
+      - name: Headless self-test
+        run: python scripts/selftest.py --brief --no-keychain
+
+      - name: Test suite
+        run: python -m pytest -q -p no:cacheprovider
