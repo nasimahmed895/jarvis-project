@@ -36,7 +36,7 @@ def _refuse(code: str) -> str | None:
     low = code.replace(" ", "").lower()
     for p in _REFUSE_SUBSTRINGS:
         if p.replace(" ", "").lower() in low:
-            return f"python_exec refused: suspicious pattern {p!r}."
+            return _refused(f"python_exec refused: suspicious pattern {p!r}.")
     return None
 
 

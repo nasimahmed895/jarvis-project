@@ -59,6 +59,14 @@ def parse_json_loose(raw: str) -> Any:
         return None
 
 
+def _is_content_refusal(exc: BaseException) -> bool:
+    try:
+        from core.providers.types import ContentRefusedError
+        return isinstance(exc, ContentRefusedError)
+    except Exception:
+        return False
+
+
 # --------------------------------------------------------------- backends
 class GeminiBackend:
     """Existing behaviour: core.gemini, imported lazily at call time."""
@@ -74,8 +82,13 @@ class GeminiBackend:
         from core import gemini as _gem
         if schema_hint and isinstance(prompt, str):
             prompt = _with_hint(prompt, schema_hint)
-        return _gem.as_json(self._contents(prompt, system), tier=tier,
-                            timeout_ms=timeout_ms, default=None)
+        _gem.clear_refusal_flag()
+        out = _gem.as_json(self._contents(prompt, system), tier=tier,
+                           timeout_ms=timeout_ms, default=None)
+        if out is None and _gem.last_reply_refused():
+            from core.providers.types import ContentRefusedError
+            raise ContentRefusedError("the model refused this request", provider="gemini")
+        return out
 
     def text(self, prompt, *, tier, system, timeout_ms):
         from core import gemini as _gem
@@ -107,6 +120,8 @@ class RouterBackend:
         try:
             return self.router.chat(req, timeout=timeout_ms / 1000.0).text or ""
         except Exception as exc:   # ProviderError text is already redacted
+            if _is_content_refusal(exc):
+                raise              # a model refusal is not "no answer"
             print(f"[LLMSeam] router call failed: {type(exc).__name__}: {str(exc)[:160]}")
             return ""
 
@@ -154,12 +169,18 @@ def get_backend() -> Backend:
 # ------------------------------------------------------------- public API
 def call_json(prompt, *, tier: str = "smart", system: str = "",
               schema_hint: Optional[str] = None,
-              timeout_ms: int = DEFAULT_TIMEOUT_MS) -> Any:
-    """Ask the model for JSON. Returns the parsed value, or None."""
+              timeout_ms: int = DEFAULT_TIMEOUT_MS,
+              raise_refusal: bool = False) -> Any:
+    """Ask the model for JSON. Returns the parsed value, or None.
+    With raise_refusal=True a model content refusal is raised as
+    ContentRefusedError instead of looking like "no answer" (the planner
+    uses this so a refused goal closes BLOCKED, not FAILED)."""
     try:
         return get_backend().json(prompt, tier=tier, system=system,
                                   schema_hint=schema_hint, timeout_ms=timeout_ms)
     except Exception as exc:
+        if raise_refusal and _is_content_refusal(exc):
+            raise
         print(f"[LLMSeam] json call failed: {type(exc).__name__}: {str(exc)[:160]}")
         return None
 

@@ -93,6 +93,9 @@ class PluginRegistry:
         try:
             return _call_run(rec.run, parameters, player, session_memory) or "Done."
         except Exception as e:
+            from core.refusal import RefusedError, refused
+            if isinstance(e, RefusedError):
+                return refused(e.reason)
             self._logger(f"Plugin '{name}' crashed during run(): {e}")
             self._notify(f"Plugin '{name}' failed — see the console for details.")
             traceback.print_exc()

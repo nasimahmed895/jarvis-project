@@ -103,6 +103,9 @@ class ActionRegistry:
         try:
             return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
         except Exception as e:
+            from core.refusal import RefusedError, refused
+            if isinstance(e, RefusedError):
+                return refused(e.reason)     # a gate said no: keep it typed
             self._logger(f"Action '{name}' crashed during run(): {e}")
             traceback.print_exc()
             return f"Tool '{name}' failed: {e}"

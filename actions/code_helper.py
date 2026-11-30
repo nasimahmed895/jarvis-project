@@ -175,6 +175,8 @@ def _detect_intent(description: str, file_path: str, code: str) -> str:
 
 def _write(description: str, language: str, output_path: str, player=None) -> tuple[str, Path]:
     lang  = language or "python"
+    # Check the destination BEFORE spending a model call on it.
+    path  = _resolve_save_path(output_path, lang)
     model = _get_gemini()
 
     prompt = f"""You are an expert {lang} developer.
@@ -192,7 +194,6 @@ Code:"""
 
     response = model.generate_content(prompt)
     code     = _clean_code(response.text)
-    path     = _resolve_save_path(output_path, lang)
     _save_file(path, code)
     return code, path
 
@@ -266,6 +267,9 @@ def _build(description, language, output_path, args, timeout, speak=None, player
         code, path = _write(description, lang, output_path, player)
         print(f"[Code] ✅ Written: {path}")
     except Exception as e:
+        from core.refusal import RefusedError, refused
+        if isinstance(e, RefusedError):
+            return refused(e.reason)
         msg = f"Could not write initial code: {e}"
         if speak: speak(msg)
         return msg
@@ -316,6 +320,9 @@ def _write_action(description, language, output_path, player) -> str:
         print(f"[Code] ✅ Written: {path}")
         return f"Code written. Saved to: {path}\n\nPreview:\n{_preview(code)}"
     except Exception as e:
+        from core.refusal import RefusedError, refused
+        if isinstance(e, RefusedError):
+            return refused(e.reason)
         return f"Could not generate code: {e}"
 
 

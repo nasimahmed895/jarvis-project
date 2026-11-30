@@ -291,7 +291,7 @@ def list_files(path: str = "desktop", show_hidden: bool = False) -> str:
         return f"Contents of {target.name}/ ({len(items)} items):\n" + "\n".join(items)
 
     except PermissionError:
-        return _refused(f"Permission denied: {path}")
+        return f"Permission denied: {path}"
     except Exception as e:
         return f"Error listing files: {e}"
 
@@ -361,7 +361,7 @@ def delete_file(path: str, name: str = "") -> str:
         return result
 
     except PermissionError:
-        return _refused(f"Permission denied: {path}")
+        return f"Permission denied: {path}"
     except Exception as e:
         return f"Could not delete: {e}"
 

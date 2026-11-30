@@ -137,7 +137,10 @@ def _tool_entry(parameters: dict, **_kw: Any) -> str:
             max_mb=int(parameters.get("max_mb", _DEFAULT_MAX_MB)),
         )
     except ValueError as e:
-        return _refused(f"download refused: {e}")
+        msg = str(e)
+        if "not allowed" in msg or "protected" in msg or "refusing" in msg:
+            return _refused(f"download refused: {e}")   # policy: scheme / destination
+        return f"Download failed: {e}"                    # bad argument: repairable
     except Exception as e:
         return f"Download failed: {type(e).__name__}: {e}"
     return f"Downloaded {info['bytes']} bytes → {info['path']}"

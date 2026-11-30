@@ -297,6 +297,8 @@ class ProviderRouter:
                 notes.append("daily budget would be exceeded by the review")
                 break
             except ProviderError as exc:
+                # Includes a reviewer's ContentRefusedError: trying another
+                # REVIEWER is fine (it reviews, it does not produce the answer).
                 notes.append(f"{n}: {type(exc).__name__}")
                 continue
             parsed = parse_verdict(resp.text)

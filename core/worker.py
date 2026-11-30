@@ -703,7 +703,16 @@ class TaskWorker:
         """When arg-level repair is exhausted, ask the planner to amend the
         remaining plan. Returns True if a new plan was committed (the task
         stays alive and the worker will pick up the new steps); False if
-        replanning is disabled, over its budget, or produced no steps."""
+        replanning is disabled, over its budget, or produced no steps.
+        Never replans a task that contains a REFUSED step: the replanner
+        does not know about the refusal and could route around it."""
+        try:
+            if any(st.get("status") == "failed" and _refusal.is_refusal(st.get("error") or "")
+                   for st in _tasks.task_steps(task_id)):
+                _journal.write("replan_skip", task_id=task_id, reason="task has a refused step")
+                return False
+        except Exception:
+            return False
         if self._declarations is None:
             return False
         try:

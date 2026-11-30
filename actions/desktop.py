@@ -83,7 +83,7 @@ def _build_sandbox() -> dict:
 
 def _execute_generated_code(code: str, player=None) -> str:
     if not code or code.strip() == "UNSAFE":
-        return "This action cannot be performed safely."
+        return _refused("This action cannot be performed safely.")
 
     # Kod temizleme
     if code.startswith("```"):

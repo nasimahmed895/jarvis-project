@@ -532,6 +532,19 @@ def call(contents, tier: str = FAST, config=None,
     return None
 
 
+_refusal_tls = threading.local()
+
+
+def clear_refusal_flag() -> None:
+    _refusal_tls.refused = False
+
+
+def last_reply_refused() -> bool:
+    """True when the last text()/as_json() reply on THIS thread was a model
+    safety refusal (blocked prompt / safety finish) rather than an answer."""
+    return bool(getattr(_refusal_tls, "refused", False))
+
+
 def text(contents, tier: str = FAST, config=None,
          timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = "", default: str = "") -> str:
     """`call`, reduced to the reply text. `default` when nothing answered."""
@@ -539,6 +552,13 @@ def text(contents, tier: str = FAST, config=None,
                 timeout_ms=timeout_ms, key=key)
     if resp is None:
         return default
+    try:
+        from core.providers.gemini_adapter import _gemini_refused
+        if _gemini_refused(resp):
+            _refusal_tls.refused = True
+            return default
+    except Exception:
+        pass
     return (getattr(resp, "text", None) or "").strip() or default
 
 

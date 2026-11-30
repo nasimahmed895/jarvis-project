@@ -17,15 +17,18 @@ from core.providers.types import ChatRequest, ChatResponse, ContentRefusedError
 
 # Candidate finish reasons that mean "the model/safety system declined".
 _GEMINI_REFUSAL_FINISH = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST",
-                                    "SPII", "IMAGE_SAFETY"})
+                                    "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT"})
 
 
 def _gemini_refused(resp) -> bool:
     """Prompt blocked, or the (first) candidate stopped for safety."""
     try:
         fb = getattr(resp, "prompt_feedback", None)
-        if fb is not None and getattr(fb, "block_reason", None):
-            return True
+        br = getattr(fb, "block_reason", None) if fb is not None else None
+        if br:
+            name = getattr(br, "name", None) or str(br).split(".")[-1]
+            if "UNSPECIFIED" not in str(name).upper():
+                return True
         cands = getattr(resp, "candidates", None) or []
         if cands:
             fr = getattr(cands[0], "finish_reason", None)

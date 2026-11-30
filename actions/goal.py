@@ -77,7 +77,7 @@ def _do_delegate(r, parameters: dict) -> str:
                 f"{len(run.criteria)} acceptance criteria. It is NOT done yet. Results are "
                 f"verified with evidence afterwards; do not tell the user it is complete "
                 f"until goal report {run.id} says COMPLETED.{tail}")
-    if run.task_ids and run.status in ("completed", "partial", "cancelled"):
+    if run.task_ids and run.status in ("completed", "partial", "cancelled", "blocked", "failed"):
         # A fast task can finish (and be verified) before delegate() returns.
         from core import verification as _v
         label = _v.LABELS.get(_v.effective_status(run), "ATTEMPTED")

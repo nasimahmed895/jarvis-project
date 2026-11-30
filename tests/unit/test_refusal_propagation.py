@@ -295,3 +295,157 @@ def test_gemini_refusal_detection():
     fine = SimpleNamespace(prompt_feedback=None,
                            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))])
     assert _gemini_refused(blocked) and _gemini_refused(safety) and not _gemini_refused(fine)
+
+
+# ------------------------------------------- P1.1 review regressions
+def test_registry_keeps_a_raised_refusal_typed():
+    from core import action_loader as al
+
+    class M:
+        TOOL = {"name": "t", "description": "d", "parameters": {"type": "OBJECT", "properties": {}},
+                "handler": lambda parameters: (_ for _ in ()).throw(RefusedError("policy says no"))}
+    rec = al._validate(M, "t.py")
+    out = al.ActionRegistry({"t": rec}, lambda m: None).run("t", {})
+    assert refusal.is_refusal(out) and "policy says no" in out
+
+
+def test_code_helper_protected_path_refusal_survives_its_wrappers(monkeypatch):
+    from actions import code_helper as ch
+    out = ch._write_action("print hi", "bash", str(Path.home() / ".zshrc"), None)
+    assert refusal.is_refusal(out)
+
+
+def test_shell_and_python_deny_patterns_are_refusals():
+    from actions import python_exec, shell
+    assert refusal.is_refusal(shell._refuse("rm -rf /"))
+    pats = getattr(python_exec, "_REFUSE_SUBSTRINGS", ())
+    if pats:
+        assert refusal.is_refusal(python_exec._refuse(f"x = 1\n{pats[0]}"))
+
+
+def test_desktop_unsafe_is_a_refusal():
+    from actions import desktop
+    assert refusal.is_refusal(desktop._execute_generated_code("UNSAFE"))
+
+
+def test_downloader_bad_argument_is_repairable_not_a_refusal():
+    from actions import downloader
+    assert not refusal.is_refusal(downloader._tool_entry({"url": "https://x", "max_mb": "lots"}) if False
+                                  else downloader._tool_entry({"url": "http://"}))
+
+
+def test_os_permission_error_text_is_not_a_policy_refusal():
+    src = (Path(__file__).resolve().parents[2] / "actions" / "file_controller.py").read_text()
+    assert 'return f"Permission denied: {path}"' in src
+    assert '_refused(f"Permission denied' not in src
+
+
+class TestReplanAfterRefusal(Base):
+    async def test_sibling_failure_does_not_replan_a_task_with_a_refused_step(self):
+        tid = tasks.create_task("two independent things")
+        a = tasks.add_step(tid, 1, "act", "refuse_text", {}, [])
+        b = tasks.add_step(tid, 2, "other", "plain_permission", {}, [])     # fails normally
+        calls = []
+
+        async def fake_replan(*args, **kw):
+            calls.append(1)
+            return True
+        orig = self.w._attempt_replan
+        self.w._declarations = lambda: [{"name": "plain"}]
+        await self.drive()
+        self.assertEqual(tasks.get_step(a)["status"], "failed")
+        self.assertEqual(tasks.get_step(b)["status"], "failed")
+        self.assertFalse(await orig(tid, tasks.get_step(b), "boom"))       # refused sibling -> no replan
+
+
+def test_approved_rerun_that_raises_a_refusal_is_reported_as_refusal(tmp_path):
+    q = ApprovalQueue(tmp_path / "a.sqlite")
+    confirm.use_queue(q)
+    outcomes = []
+    confirm.bind(show=lambda *a, **k: None, hide=lambda: None)
+    confirm.add_outcome_listener(outcomes.append)
+    try:
+        def run():
+            raise RefusedError("grant no longer valid")
+        confirm.request("k", "Do", "", run)
+        confirm.resolve(True, token=confirm.pending_token(), provenance="native")
+        import time as _t
+        end = _t.time() + 2
+        while not outcomes and _t.time() < end:
+            _t.sleep(0.01)
+        assert outcomes[0]["status"] == "done" and refusal.is_refusal(outcomes[0]["result"])
+    finally:
+        confirm.remove_outcome_listener(outcomes.append)
+        confirm.bind(show=None, hide=None)
+        confirm.use_queue(confirm._UNSET)
+        confirm._pending = None
+
+
+def test_seam_raises_content_refusal_only_when_asked(monkeypatch):
+    from core import llm_seam
+
+    class Refusing:
+        def json(self, *a, **k):
+            raise ptypes.ContentRefusedError("refused", provider="p")
+
+        def text(self, *a, **k):
+            return ""
+    llm_seam.set_backend(Refusing())
+    try:
+        assert llm_seam.call_json("x") is None                           # old contract kept
+        with pytest.raises(ptypes.ContentRefusedError):
+            llm_seam.call_json("x", raise_refusal=True)
+    finally:
+        llm_seam.set_backend(None)
+
+
+def test_gemini_seam_backend_turns_a_blocked_reply_into_a_refusal(monkeypatch):
+    from core import gemini as gem
+    from core import llm_seam
+
+    def blocked_as_json(*a, **k):
+        gem._refusal_tls.refused = True
+        return None
+    monkeypatch.setattr(gem, "as_json", blocked_as_json)
+    with pytest.raises(ptypes.ContentRefusedError):
+        llm_seam.GeminiBackend().json("x", tier="smart", system="", schema_hint=None, timeout_ms=1000)
+    monkeypatch.setattr(gem, "as_json", lambda *a, **k: None)
+    gem.clear_refusal_flag()
+    assert llm_seam.GeminiBackend().json("x", tier="smart", system="", schema_hint=None,
+                                         timeout_ms=1000) is None
+
+
+def test_gemini_text_sets_the_flag_on_a_safety_block(monkeypatch):
+    from core import gemini as gem
+    blocked = SimpleNamespace(prompt_feedback=SimpleNamespace(block_reason=SimpleNamespace(name="SAFETY")),
+                              candidates=[], text=None)
+    monkeypatch.setattr(gem, "call", lambda *a, **k: blocked)
+    gem.clear_refusal_flag()
+    assert gem.text("x") == "" and gem.last_reply_refused()
+    unspecified = SimpleNamespace(prompt_feedback=SimpleNamespace(
+        block_reason=SimpleNamespace(name="BLOCKED_REASON_UNSPECIFIED")), candidates=[], text="ok")
+    monkeypatch.setattr(gem, "call", lambda *a, **k: unspecified)
+    gem.clear_refusal_flag()
+    assert gem.text("x") == "ok" and not gem.last_reply_refused()
+
+
+def test_planner_propagates_a_model_refusal_through_the_real_seam():
+    from core import llm_seam, planner
+
+    class Refusing:
+        def json(self, *a, **k):
+            raise ptypes.ContentRefusedError("refused", provider="p")
+
+        def text(self, *a, **k):
+            return ""
+    llm_seam.set_backend(Refusing())
+    try:
+        with pytest.raises(ptypes.ContentRefusedError):
+            planner.plan_goal("delete everything", [{"name": "write_file", "description": "w"}])
+    finally:
+        llm_seam.set_backend(None)
+
+
+def test_goal_tool_reports_a_finished_blocked_run_honestly():
+    src = (Path(__file__).resolve().parents[2] / "actions" / "goal.py").read_text()
+    assert '("completed", "partial", "cancelled", "blocked", "failed")' in src

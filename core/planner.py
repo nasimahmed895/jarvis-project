@@ -155,7 +155,8 @@ def plan_goal(goal: str,
         log(f"[Planner] planning goal: {goal[:80]}")
 
     # Short, cheap. Timeout bounded so the voice loop never stalls.
-    raw = _seam.call_json(user, system=system, tier="smart", timeout_ms=30_000)
+    raw = _seam.call_json(user, system=system, tier="smart", timeout_ms=30_000,
+                          raise_refusal=True)
     if raw is None:
         raise PlanError("planner returned nothing")
     return _validate(raw, tool_names)
@@ -264,7 +265,8 @@ def replan_from(task_id: int,
     if log:
         log(f"[Replanner] task {task_id}: re-plan after '{failed_step.get('verb','?')}'")
 
-    raw = _seam.call_json(user, system=system, tier="smart", timeout_ms=30_000)
+    raw = _seam.call_json(user, system=system, tier="smart", timeout_ms=30_000,
+                          raise_refusal=True)
     if raw is None:
         raise PlanError("replanner returned nothing")
     return _validate(raw, tool_names)

@@ -417,6 +417,13 @@ def resolve(accepted: bool, approver: str = "hud", *, token: Optional[str] = Non
             _log(f"SYS: Confirmed — {p.title}. {result}")
             _emit(p, "done", approved=True, result=str(result))
         except Exception as e:
+            from core.refusal import is_refusal, reason_of
+            if is_refusal(e):
+                # Not an execution error: the action was refused when it ran
+                # (e.g. its grant no longer matched). Report it as such.
+                _log(f"SYS: Not done — {p.title}: {reason_of(e)}")
+                _emit(p, "done", approved=True, result=_refused(reason_of(e)))
+                return
             _log(f"ERR: {p.title} failed — {e}")
             _emit(p, "error", approved=True,
                   reason=f"{type(e).__name__}: {str(e)[:200]}")

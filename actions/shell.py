@@ -39,7 +39,7 @@ def _refuse(cmd: str) -> str | None:
     low = cmd.lower().replace("  ", " ").strip()
     for p in _REFUSE_PATTERNS:
         if p in low:
-            return f"shell refused: pattern {p!r} would damage the system."
+            return _refused(f"shell refused: pattern {p!r} would damage the system.")
     return None
 
 
