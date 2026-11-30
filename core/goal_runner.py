@@ -111,6 +111,32 @@ class GoalRunner:
         self._executor_fn = executor_provider_fn
         self._lock = threading.RLock()          # delegate link/executing vs terminal claim
         self._finishing: set[int] = set()       # run ids being verified right now
+        # Background reconcile lifecycle (Phase 0 / C6). Exactly one sweep
+        # thread per runner; a request that arrives while one is running is
+        # folded into a single follow-up pass, never a second thread.
+        self._rec_lock = threading.Lock()
+        self._rec_thread: Optional[threading.Thread] = None
+        self._rec_again = False
+        self._rec_stop = threading.Event()
+        self._rec_starts = 0                    # threads actually started (observability/tests)
+        self._rec_errors: list = []
+
+    def update_collaborators(self, **kwargs: Any) -> None:
+        """Refresh the injectable providers of a live runner (reconnect path).
+        Only the given keys change; the store, locks and in-flight claims stay."""
+        mapping = {"declarations_provider": "_declarations",
+                   "router_provider": "_router_provider",
+                   "notify": "_notify",
+                   "observations_fn": "_observations_fn",
+                   "executor_provider_fn": "_executor_fn",
+                   "planner": "_planner"}
+        unknown = set(kwargs) - set(mapping)
+        if unknown:
+            raise TypeError(f"unknown collaborator(s): {sorted(unknown)}")
+        for k, v in kwargs.items():
+            if k == "planner" and v is None:
+                continue
+            setattr(self, mapping[k], v)
 
     # ------------------------------------------------------------------ store
     @property
@@ -340,6 +366,8 @@ class GoalRunner:
             return []                       # nothing was ever delegated; create nothing
         updated: list = []
         for run in self.store.list_open():
+            if self._rec_stop.is_set() and threading.current_thread() is self._rec_thread:
+                break                       # shutdown requested: leave the rest for next start
             with self._lock:
                 if run.id in self._finishing:
                     continue
@@ -364,6 +392,71 @@ class GoalRunner:
                 if self.on_task_terminal(task_id, task["status"]):
                     updated.append(run.id)
         return updated
+
+    # ------------------------------------------- background reconcile lifecycle
+    def start_reconcile(self) -> bool:
+        """Run reconcile() on ONE background daemon thread (never the UI thread).
+
+        Idempotent across reconnects: if a sweep is already running, no second
+        thread is created; instead one follow-up pass is queued so a terminal
+        event that landed mid-sweep is not lost. Returns True when a new thread
+        was started, False when the request was folded into the running one.
+        After shutdown() a new call starts again (restart)."""
+        with self._rec_lock:
+            self._rec_stop.clear()
+            t = self._rec_thread
+            if t is not None and t.is_alive():
+                self._rec_again = True
+                return False
+            self._rec_again = False
+            t = threading.Thread(target=self._reconcile_loop, daemon=True,
+                                 name="goal-reconcile")
+            self._rec_thread = t
+            self._rec_starts += 1
+            t.start()
+            return True
+
+    def _reconcile_loop(self) -> None:
+        while True:
+            if self._rec_stop.is_set():
+                break
+            try:
+                self.reconcile()
+            except Exception as exc:          # never silent; the next start retries
+                _log.error("goal reconcile failed: %s: %s", type(exc).__name__, exc)
+                self._rec_errors.append(f"{type(exc).__name__}: {_clip(exc, 200)}")
+            with self._rec_lock:
+                if self._rec_again and not self._rec_stop.is_set():
+                    self._rec_again = False
+                    continue
+                # Clear ownership under the lock so a concurrent start either
+                # queued a pass above or sees no live thread and starts one.
+                if self._rec_thread is threading.current_thread():
+                    self._rec_thread = None
+                return
+        with self._rec_lock:
+            if self._rec_thread is threading.current_thread():
+                self._rec_thread = None
+
+    def reconcile_running(self) -> bool:
+        with self._rec_lock:
+            return self._rec_thread is not None and self._rec_thread.is_alive()
+
+    def shutdown(self, timeout: float = 5.0) -> bool:
+        """Stop the background sweep gracefully: no new pass starts, the run
+        being verified right now is allowed to finish (an interrupted verify
+        would leave the run 'verifying'; reconcile() retries it next start).
+        Returns True when no sweep thread is alive afterwards."""
+        self._rec_stop.set()
+        with self._rec_lock:
+            t = self._rec_thread
+            self._rec_again = False
+        if t is not None and t is not threading.current_thread():
+            t.join(max(0.0, float(timeout)))
+            if t.is_alive():
+                _log.error("goal reconcile did not stop within %.1fs", timeout)
+                return False
+        return True
 
     # ------------------------------------------------------------------ reads
     def get(self, run_id: int) -> Optional[GoalRun]:
@@ -454,11 +547,38 @@ _runner_lock = threading.Lock()
 
 
 def configure(store: Optional[GoalStore] = None, **kwargs: Any) -> GoalRunner:
-    """Build and install the process-wide runner (called once from main.py)."""
+    """Build and install a NEW process-wide runner (tests / explicit rebuild).
+    The app uses ensure_configured(), which never duplicates the runner."""
     global _runner
     with _runner_lock:
-        _runner = GoalRunner(store, **kwargs)
+        old, _runner = _runner, GoalRunner(store, **kwargs)
+        new = _runner
+    if old is not None and old is not new:
+        old.shutdown(2.0)               # never leave an orphaned sweep thread behind
+    return new
+
+
+def ensure_configured(store: Optional[GoalStore] = None, **kwargs: Any) -> GoalRunner:
+    """Return THE process-wide runner, creating it on first use.
+
+    main.py calls this on every Live-session (re)connect. Unlike configure(),
+    a second call never builds a second GoalRunner: the existing one keeps its
+    store, locks and in-flight claims and only its providers are refreshed.
+    A fresh runner per reconnect (the old behaviour) meant two runners with
+    separate `_finishing` sets could verify and announce the same run twice."""
+    global _runner
+    with _runner_lock:
+        if _runner is None:
+            _runner = GoalRunner(store, **kwargs)
+        else:
+            _runner.update_collaborators(**kwargs)
         return _runner
+
+
+def shutdown(timeout: float = 5.0) -> bool:
+    """Stop the singleton's background sweep (app exit). True when stopped."""
+    r = _runner
+    return True if r is None else r.shutdown(timeout)
 
 
 def get_runner() -> Optional[GoalRunner]:
@@ -470,4 +590,6 @@ def reset() -> None:
     """Drop the singleton (tests)."""
     global _runner
     with _runner_lock:
-        _runner = None
+        old, _runner = _runner, None
+    if old is not None:
+        old.shutdown(2.0)

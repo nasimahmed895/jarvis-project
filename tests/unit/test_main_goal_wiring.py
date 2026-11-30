@@ -19,7 +19,7 @@ def _calls(tree):
 
 def test_main_still_parses_and_wiring_lines_exist():
     tree = ast.parse(MAIN.read_text(encoding="utf-8"))
-    cfg = [c for c in _calls(tree) if c.func.attr == "configure"
+    cfg = [c for c in _calls(tree) if c.func.attr == "ensure_configured"
            and isinstance(c.func.value, ast.Name) and c.func.value.id == "goal_runner"]
     assert len(cfg) == 1
     kw = {k.arg: ast.unparse(k.value) for k in cfg[0].keywords}
@@ -30,8 +30,13 @@ def test_main_still_parses_and_wiring_lines_exist():
                   "executor_provider_fn": "_gr_prov.executor_provider"}
     assert any(c.func.attr == "add_terminal_listener" and ast.unparse(c.func.value) == "self._worker"
                and ast.unparse(c.args[0]).endswith(".on_task_terminal") for c in _calls(tree))
-    assert any("reconcile" in ast.unparse(c) for c in _calls(tree)
-               if c.func.attr == "Thread")
+    # Phase 0 / C6: the sweep is started through the single-flight API, and
+    # main.py no longer spawns its own reconcile thread per reconnect.
+    assert any(c.func.attr == "start_reconcile" for c in _calls(tree))
+    assert not any("reconcile" in ast.unparse(c) for c in _calls(tree)
+                   if c.func.attr == "Thread")
+    assert not [c for c in _calls(tree) if c.func.attr == "configure"
+                and isinstance(c.func.value, ast.Name) and c.func.value.id == "goal_runner"]
 
 
 def test_wiring_is_guarded_and_after_worker_creation():
