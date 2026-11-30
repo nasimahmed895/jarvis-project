@@ -28,6 +28,9 @@ def _project_python(project_dir: Path) -> str:
     pip-installed into JARVIS's interpreter - arbitrary third-party code
     landing in the assistant's own process. Now they stay in
     <project>/.venv, and the project runs with that interpreter."""
+    if getattr(sys, "frozen", False):
+        # In a packaged app sys.executable is the APP, not Python (review M4).
+        raise RuntimeError("project environments are not available in the packaged app")
     venv = Path(project_dir) / ".venv"
     py = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     if not py.exists():

@@ -69,7 +69,14 @@ def has_side_effects(tool: str, args: Optional[dict] = None) -> bool:
     action (a second message, a second payment, a second file move...).
     Read-only (LVL1) calls are safe to retry; everything else is not."""
     try:
-        from core import approval
-        return approval.classify(tool, args or {}).level >= 2
+        from core import approval, taint
+        c = approval.classify(tool, args or {})
+        # Navigation and reload act on the web even though they are LVL1 for
+        # approval purposes (a GET can act; reload may re-submit) - review M1.
+        if c.key in taint.NAVIGATION_KEYS or c.key in ("browser_control.reload",
+                                                       "browser_control.back",
+                                                       "browser_control.forward"):
+            return True
+        return c.level >= 2
     except Exception:
         return True

@@ -48,7 +48,6 @@ _LVL1_READ_ONLY = frozenset({
     "web_search", "grounded", "research", "weather_report", "timezone_util",
     "context_recall", "vision_analyze", "screen_processor",
     "system_monitor", "net_monitor",
-    "youtube_video",                               # transcript/summary only
     "browser_control.get_text", "browser_control.get_url",
     "browser_control.get_state", "browser_control.list_tabs",
     "browser_control.list_browsers", "browser_control.screenshot",
@@ -103,6 +102,11 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
     },
     # schedule: creating/changing a schedule is LVL2 (recoverable: remove it);
     # every fired goal's own steps are still gated individually, unattended.
+    # youtube_video: summaries/transcripts read; play opens the browser
+    # (default action is "play"), so it is not side-effect free (review M1).
+    "youtube_video": {
+        1: frozenset({"summarize", "get_info", "trending"}),
+    },
     "schedule": {
         1: frozenset({"list", "history"}),
     },

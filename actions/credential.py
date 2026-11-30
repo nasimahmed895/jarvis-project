@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -130,8 +131,17 @@ def _list_hosts() -> list[str]:
 
 # ── Tool surface ───────────────────────────────────────────────────────
 
+_URL_FORBIDDEN = re.compile(r"[\\@\s\x00-\x1f\x7f]")
+
+
 def _url_on_host(url: str, host: str) -> bool:
+    """https URL on exactly `host` or a subdomain of it, default port only.
+    Characters browsers parse differently from urllib (backslash, userinfo
+    '@', whitespace, control chars) are refused outright (review C3:
+    'https://evil.com\\@bank.com' parsed as bank.com here, evil.com in Chrome)."""
     from urllib.parse import urlsplit
+    if not url or _URL_FORBIDDEN.search(url):
+        return False
     try:
         u = urlsplit(url if "://" in url else f"https://{url}")
     except Exception:
@@ -140,7 +150,14 @@ def _url_on_host(url: str, host: str) -> bool:
     want = host.lower().strip().rstrip(".")
     if want.startswith("http"):
         want = (urlsplit(want).hostname or "").lower()
-    return u.scheme == "https" and (h == want or h.endswith("." + want))
+    if not want or "." not in want:
+        return False
+    try:
+        port = u.port
+    except ValueError:
+        return False
+    return (u.scheme == "https" and port in (None, 443)
+            and (h == want or h.endswith("." + want)))
 
 
 def credential(parameters: dict | None = None,
@@ -207,12 +224,18 @@ def credential(parameters: dict | None = None,
                                                    "url": target})
             if nav and "failed" in str(nav).lower():
                 return f"Navigation to {target} failed: {nav}"
+            # Re-check where we ACTUALLY are (redirects, review C3) before
+            # any field is filled.
+            landed = str(_bc.browser_control(parameters={"action": "get_url"}) or "").strip()
+            if not _url_on_host(landed, host):
+                return _refused(f"login stopped: the page is {landed[:120]!r}, not {host}; "
+                                f"the password was not entered.")
             # The user_field_hint / password_field_hint let the model
             # override selectors when the site uses non-standard inputs.
             fields = {
                 params.get("user_field_hint", "email"): cred["username"],
                 params.get("user_field_hint2", "username"): cred["username"],
-                params.get("password_field_hint", "password"): cred["password"],
+                "password": cred["password"],     # pinned: never a model-chosen field (C3)
             }
             fill = _bc.browser_control(parameters={"action": "fill_form",
                                                     "fields": fields,
@@ -226,11 +249,16 @@ def credential(parameters: dict | None = None,
                     ". Verify with get_url / get_text that the "
                     "dashboard is now visible.")
 
+        bound = {"action": "login", "host": host, "url": url or f"https://{host}",
+                 "submit_label": params.get("submit_label", "Sign in"),
+                 "user_field_hint": params.get("user_field_hint", "email"),
+                 "user_field_hint2": params.get("user_field_hint2", "username")}
         return _approval.gate(
             tool="credential",
-            args={"action": "login", "host": host},
+            args=bound,                     # the approval covers the exact URL and fields
             title=f"Sign in to {host} as {cred['username']}",
-            detail="Password is read from the keyring and never shown. "
+            detail=f"URL: {bound['url']}\n"
+                   "Password is read from the keyring and never shown. "
                    "If the site asks for MFA or a CAPTCHA, complete it "
                    "in the real browser window.",
             run=_do_login,

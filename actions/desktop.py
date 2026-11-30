@@ -37,55 +37,78 @@ def _get_desktop() -> Path:
     return Path.home() / "Desktop"
 
 def _build_sandbox() -> dict:
-    import time
+    """Function-only facades (Phase 2 review C1). The previous sandbox handed
+    the generated code real module objects (pyautogui, Path, shutil, time,
+    os_path), and `pyautogui.os` / `pyautogui.sys.modules` / `Path.open` /
+    `getattr` aliases reached the whole interpreter. Here every name is a
+    plain function or a constant: functions expose only dunder attributes,
+    which the AST validator rejects, so there is nothing to walk."""
+    import time as _time
+
+    def _pg(name):
+        def call(*a, **k):
+            if not _PYAUTOGUI:
+                raise RuntimeError("pyautogui is not available")
+            return getattr(pyautogui, name)(*a, **k)
+        return call
+
+    def _expand(p):
+        return os.path.expanduser(str(p))
+
+    def list_dir(p="~/Desktop"):
+        return sorted(os.listdir(_expand(p)))
+
+    def exists(p):
+        return os.path.exists(_expand(p))
+
+    def is_dir(p):
+        return os.path.isdir(_expand(p))
+
+    def file_size(p):
+        return os.path.getsize(_expand(p))
+
+    def join(*parts):
+        return os.path.join(*[str(x) for x in parts])
+
+    def sleep(seconds):
+        _time.sleep(min(max(float(seconds), 0.0), 10.0))
 
     safe_builtins = {
         "print": print,
         "len": len, "str": str, "int": int, "float": float,
         "bool": bool, "list": list, "dict": dict, "tuple": tuple,
         "range": range, "enumerate": enumerate, "sorted": sorted,
-        "isinstance": isinstance, "hasattr": hasattr, "getattr": getattr,
-        "max": max, "min": min, "sum": sum, "abs": abs,
-        "zip": zip, "map": map, "filter": filter,
+        "max": max, "min": min, "sum": sum, "abs": abs, "round": round,
+        "zip": zip, "any": any, "all": all,
     }
-
-    sandbox = {
-        "__builtins__": safe_builtins,
-        "Path": Path,
-        "time": time,
-        "shutil": type("shutil", (), {
-            "copy2":      shutil.copy2,
-            "copytree":   shutil.copytree,
-            "disk_usage": shutil.disk_usage,
-        })(),
-        "os_path": os.path,  
-    }
-
-    if _PYAUTOGUI:
-        sandbox["pyautogui"] = pyautogui
-
-    if _OS == "Windows":
-        try:
-            import ctypes
-            import winreg
-            sandbox["ctypes"] = ctypes
-            sandbox["winreg"] = type("winreg", (), {
-                # Sadece okuma
-                "OpenKey":      winreg.OpenKey,
-                "QueryValueEx": winreg.QueryValueEx,
-                "HKEY_CURRENT_USER": winreg.HKEY_CURRENT_USER,
-            })()
-        except ImportError:
-            pass
-
+    sandbox = {"__builtins__": safe_builtins,
+               "DESKTOP": str(_get_desktop()),
+               "list_dir": list_dir, "exists": exists, "is_dir": is_dir,
+               "file_size": file_size, "join": join, "sleep": sleep}
+    for name in ("hotkey", "press", "write", "click", "double_click", "right_click",
+                 "move_to", "scroll", "screen_size", "mouse_position"):
+        real = {"double_click": "doubleClick", "right_click": "rightClick",
+                "move_to": "moveTo", "screen_size": "size",
+                "mouse_position": "position"}.get(name, name)
+        sandbox[name] = _pg(real)
     return sandbox
 
 
 _MAX_REVIEWABLE_CODE = 1100          # the HUD banner shows up to 1200 chars
+# Plain data methods only (strings, lists, dicts). Everything else is refused.
+_SAFE_ATTRS = frozenset({
+    "append", "extend", "insert", "pop", "sort", "reverse", "count", "index",
+    "items", "keys", "values", "get", "update", "setdefault",
+    "lower", "upper", "strip", "lstrip", "rstrip", "split", "rsplit", "join",
+    "startswith", "endswith", "replace", "find", "title", "capitalize",
+    "isdigit", "isalpha", "splitlines", "zfill",
+})
+
 _BANNED_CALLS = frozenset({
     "exec", "eval", "compile", "open", "getattr", "setattr", "delattr", "globals",
     "locals", "vars", "__import__", "input", "breakpoint", "help", "memoryview",
     "type", "object", "super", "classmethod", "staticmethod", "property",
+    "hasattr", "dir", "id", "hash", "iter", "next", "callable", "chr", "ord",
 })
 
 
@@ -112,11 +135,20 @@ def validate_generated_code(code: str) -> str | None:
             return f"generated code uses {type(node).__name__}"
         if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
             return f"generated code accesses a private attribute ({node.attr})"
+        if isinstance(node, ast.Attribute) and node.attr not in _SAFE_ATTRS:
+            # ALLOWLIST (review C1): non-underscore attributes such as
+            # gen.gi_frame.f_back.f_globals or str.mro also escape.
+            return f"generated code uses attribute .{node.attr} (not allowed)"
+        if isinstance(node, (ast.GeneratorExp, ast.Lambda, ast.Try, ast.With)):
+            return f"generated code uses {type(node).__name__}"
         if isinstance(node, ast.Name) and node.id.startswith("_"):
             return f"generated code uses a private name ({node.id})"
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
-                and node.func.id in _BANNED_CALLS:
-            return f"generated code calls {node.func.id}()"
+        if isinstance(node, ast.Name) and node.id in _BANNED_CALLS:
+            # Any USE, not only a direct call: `g = getattr; g(...)` (review C1).
+            return f"generated code uses {node.id}"
+        if isinstance(node, ast.Attribute) and node.attr in ("format", "format_map"):
+            # "{0.__class__}".format(x) walks attributes from a string.
+            return f"generated code uses str.{node.attr}"
         if isinstance(node, ast.Attribute) and node.attr in ("unlink", "rmdir", "rmtree",
                                                                "remove", "write_text",
                                                                "write_bytes", "rename", "replace"):
@@ -178,23 +210,24 @@ def _ask_gemini_for_desktop_action(task: str) -> str:
 
     os_specific = ""
     if _OS == "Windows":
-        os_specific = "- ctypes (Windows API calls, read-only)\n- winreg (registry READ only)"
+        os_specific = "- (no Windows-specific helpers)"
     elif _OS == "Darwin":
-        os_specific = "- subprocess is NOT available; use pyautogui or Path only"
+        os_specific = "- no other functions exist"
     else:
-        os_specific = "- subprocess is NOT available; use pyautogui or Path only"
+        os_specific = "- no other functions exist"
 
     prompt = f"""You are a desktop automation assistant.
 Current OS: {_OS}
 Desktop path: {desktop}
 
 Generate safe Python code to accomplish the task below.
-Allowed modules ONLY:
-- pyautogui (mouse, keyboard — if needed)
-- pathlib.Path (file/folder inspection only, no deletion)
-- shutil.copy2, shutil.copytree, shutil.disk_usage (NO move, NO rmtree)
-- os_path (os.path equivalent, read-only)
-- time.sleep
+Available functions ONLY (no modules, no imports):
+- hotkey(*keys), press(key), write(text), click(x, y), double_click(x, y),
+  right_click(x, y), move_to(x, y), scroll(n), screen_size(), mouse_position()
+- list_dir(path), exists(path), is_dir(path), file_size(path), join(*parts)
+  (read-only file inspection; DESKTOP is the desktop path)
+- sleep(seconds)   (max 10 s)
+- print(...) to report results
 {os_specific}
 
 Hard rules:

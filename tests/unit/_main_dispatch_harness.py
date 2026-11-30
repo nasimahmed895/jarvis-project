@@ -98,6 +98,7 @@ def build(actions=None, plugins=None, mcp=None, native=("save_memory",)):
         "update_memory": lambda d: None, "search_memory": lambda q, limit=8: "",
         "get_system_status": lambda: "ok",
         "print": lambda *a, **k: None,
+        "_TOOL_POOL": __import__("concurrent.futures", fromlist=["x"]).ThreadPoolExecutor(4),
     }
     body = [found["_WORKER_INLINE"]] + [found[m] for m in METHODS]
     klass = ast.ClassDef(name="Harness", bases=[], keywords=[], body=body, decorator_list=[])

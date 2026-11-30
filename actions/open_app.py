@@ -78,6 +78,10 @@ def _normalize(raw: str) -> str:
 
     return raw  
 
+_ALLOWED_URI_SCHEMES = frozenset({"http", "https", "mailto", "ms-settings", "steam",
+                                  "spotify", "discord", "zoommtg", "msteams", "slack"})
+
+
 def _launch_windows(app_name: str) -> bool:
 
     if shutil.which(app_name) or shutil.which(app_name.split(".")[0]):
@@ -97,6 +101,10 @@ def _launch_windows(app_name: str) -> bool:
         try:
             # URI / protocol launch without a shell (os.startfile is the
             # Windows equivalent of `start`, minus command parsing) - P2-05.
+            scheme = app_name.split(":", 1)[0].lower()
+            if scheme not in _ALLOWED_URI_SCHEMES or "\\" in app_name:
+                print(f"[open_app] refused URI/path {app_name!r}")
+                return False          # never launch an arbitrary path (review M3)
             os.startfile(app_name)  # type: ignore[attr-defined]
             time.sleep(1.0)
             return True

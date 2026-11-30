@@ -25,9 +25,10 @@ def weather_action(
     claim = grounded.weather(city.strip() if city else None)
 
     if claim.tag != "verified":
+        from core.tool_result import failed
         msg = f"I could not get the weather: {claim.text}."
         _log(msg, player)
-        return msg
+        return failed(msg)
 
     note = ""
     if when.lower() not in ("today", "now", "current", "currently", "right now"):
