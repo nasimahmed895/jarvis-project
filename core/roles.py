@@ -95,7 +95,7 @@ BUILTIN: dict[str, Role] = {r.id: r for r in [
     _r("research_analyst", "Research Analyst",
        "Research a question from public sources and cite them; never acts on findings.",
        {"web_search", "research", "grounded", "market_research", "youtube_video.summarize",
-        "file_processor", "report_gen"}, max_level=1),
+        "file_processor", "report_gen"}, max_level=2),
     _r("project_manager", "Project Manager",
        "Plan and track projects, milestones and tasks; flag overdue items.",
        {"project", "todo", "commitments", "calendar_manager.list", "report_gen"}),
@@ -104,7 +104,7 @@ BUILTIN: dict[str, Role] = {r.id: r for r in [
        "never pays, deletes or edits thresholds.",
        {"finance.list_expenses", "finance.monthly_summary", "finance.list_invoices",
         "finance.list_subscriptions", "finance.subscription_cost", "finance.list_budgets",
-        "finance.budget_status", "finance.upcoming_bills", "report_gen"}, max_level=1),
+        "finance.budget_status", "finance.upcoming_bills", "report_gen"}, max_level=2),
     _r("operations_assistant", "Operations Assistant",
        "Keep routine operations moving: todos, reminders, follow-ups, simple records.",
        {"todo", "reminder", "commitments", "crm.add_follow_up", "crm.due_follow_ups",
@@ -112,7 +112,7 @@ BUILTIN: dict[str, Role] = {r.id: r for r in [
     _r("marketing_analyst", "Marketing Analyst",
        "Analyse market and audience information from public sources; drafts only, "
        "never publishes.",
-       {"web_search", "research", "market_research", "grounded", "report_gen"}, max_level=1),
+       {"web_search", "research", "market_research", "grounded", "report_gen"}, max_level=2),
     _r("report_generator", "Report Generator",
        "Turn data the other roles produced into a clear report or PDF.",
        {"report_gen", "pdf_generate", "file_processor"}, max_level=2),
@@ -188,7 +188,9 @@ def save_custom(spec: dict) -> Role:
     role = validate_spec(spec)
     connect(_db_path or DEFAULT_PATH)
     with _lock:
-        _db.execute("INSERT OR REPLACE INTO roles(id, spec_json, created_at) VALUES(?,?,?)",
+        if _db.execute("SELECT 1 FROM roles WHERE id=?", (role.id,)).fetchone():
+            raise ValueError(f"role {role.id!r} already exists; delete it first (review L1)")
+        _db.execute("INSERT INTO roles(id, spec_json, created_at) VALUES(?,?,?)",
                     (role.id, json.dumps(role.to_dict()), time.time()))
         _db.commit()
     return role
@@ -241,10 +243,13 @@ def role_for_task(task_id: Optional[int]) -> Optional[Role]:
         from core import tasks
         rid = tasks.role_of(int(task_id))
     except Exception:
-        return None
+        return DENY_ALL                         # cannot tell: fail closed (review M2)
     if not rid:
         return None
-    return get(rid) or DENY_ALL
+    try:
+        return get(rid) or DENY_ALL
+    except Exception:
+        return DENY_ALL
 
 
 def filter_declarations(role: Role, decls: list) -> list:

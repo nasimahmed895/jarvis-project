@@ -15,6 +15,19 @@ from __future__ import annotations
 from core import business as _biz
 
 
+def _source() -> str:
+    """Who wrote this number (review M6): a delegated task is NOT the owner."""
+    try:
+        from core import roles, taint
+        tid = taint.current_task_id()
+        if tid is not None:
+            r = roles.role_for_task(tid)
+            return f"agent:{r.id if r else 'task'}#{tid}"
+    except Exception:
+        return "unknown"
+    return "owner-reported (live conversation)"
+
+
 def _ensure() -> None:
     if _biz._db is None:
         _biz.connect()
@@ -53,10 +66,11 @@ def business(parameters: dict | None = None, **_kw) -> str:
     if action == "record_progress":
         try:
             val = float(p["value"]) if p.get("value") not in (None, "") else None
-            _biz.record_progress(int(p.get("id")), val, str(p.get("note") or ""), "owner-reported")
+            src = _source()
+            _biz.record_progress(int(p.get("id")), val, str(p.get("note") or ""), src)
         except (ValueError, TypeError) as e:
             return f"Not recorded: {e}"
-        return f"Progress recorded for objective #{p.get('id')} (source: owner-reported)."
+        return f"Progress recorded for objective #{p.get('id')} (source: {src})."
     if action == "set_objective_status":
         try:
             ok = _biz.set_objective_status(int(p.get("id")), str(p.get("status") or ""))

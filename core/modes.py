@@ -84,3 +84,20 @@ def filter_declarations(decls: list, mode: Optional[Mode] = None) -> list:
     m = mode or current()
     return [d for d in decls
             if m.allows(d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))]
+
+
+def _on_task_created(task_id: int) -> None:
+    """Stamp every new task with the owner's CURRENT mode (review M1): work
+    delegated from a restricted mode stays restricted when it runs."""
+    try:
+        from core import tasks
+        tasks.set_mode(int(task_id), current().id)
+    except Exception:
+        pass
+
+
+try:
+    from core import tasks as _tasks_mod
+    _tasks_mod.add_create_hook(_on_task_created)
+except Exception:                               # pragma: no cover
+    pass

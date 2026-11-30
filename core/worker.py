@@ -816,6 +816,10 @@ class TaskWorker:
         ]
         try:
             declarations = list(self._declarations() or [])
+            from core import roles as _roles_rp     # review L2: replans stay inside the role
+            _rrole = _roles_rp.role_for_task(task_id)
+            if _rrole is not None:
+                declarations = _roles_rp.filter_declarations(_rrole, declarations)
         except Exception as e:
             print(f"[Worker] declaration provider failed: {e}")
             return False

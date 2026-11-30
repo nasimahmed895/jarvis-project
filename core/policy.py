@@ -182,15 +182,22 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
 
     if not tool or kind == UNKNOWN:
         return d(DENY, "unknown tool: not in any registry (deny by default)")
-    # P4-03: the owner-selected mode narrows the LIVE conversation's tools.
-    if att and _tid_none():
-        try:
-            from core import modes as _modes
-            m = _modes.current()
-            if not m.allows(tool):
-                return d(DENY, f"not available in {m.id} mode (the owner can switch modes)")
-        except Exception:
-            pass
+    # P4-03: the owner-selected mode narrows the live conversation's tools;
+    # a task carries the mode it was CREATED in (review M1), so work delegated
+    # via agent/goal/team cannot escape the mode either.
+    try:
+        from core import modes as _modes
+        _tid = _task_for_step()
+        if _tid is None:
+            m = _modes.current() if att else None
+        else:
+            from core import tasks as _tasks_m
+            mid = _tasks_m.mode_of(int(_tid))
+            m = _modes.MODES.get(mid) if mid else None
+        if m is not None and not m.allows(tool):
+            return d(DENY, f"not available in {m.id} mode (the owner can switch modes)")
+    except Exception:
+        pass
     # P4-02: a delegated task runs under the role the orchestrator assigned.
     # The role is read from the task record, never from model arguments, and
     # it can only NARROW what the policy below would allow.

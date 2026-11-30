@@ -29,9 +29,33 @@ def _fmt_tree(st: dict) -> str:
     return "\n".join(lines)
 
 
+_RECENT: list = []
+MAX_DELEGATIONS_PER_HOUR = 10
+
+
+def _rate_ok() -> bool:
+    import time as _t
+    now = _t.time()
+    _RECENT[:] = [x for x in _RECENT if now - x < 3600]
+    if len(_RECENT) >= MAX_DELEGATIONS_PER_HOUR:
+        return False
+    _RECENT.append(now)
+    return True
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def team(parameters: dict | None = None, **_kw) -> str:
     p = parameters or {}
     action = str(p.get("action") or "list").lower().strip()
+    if action in ("delegate", "tree_create", "tree_template") and not _rate_ok():
+        return (f"Not started: at most {MAX_DELEGATIONS_PER_HOUR} delegations per hour "
+                f"(review L4). Try again later.")
     if action == "delegate":
         role = str(p.get("role") or "")
         if _roles.get(role) is None:
@@ -65,9 +89,11 @@ def team(parameters: dict | None = None, **_kw) -> str:
         _gt.advance(tid)
         return _fmt_tree(_gt.status(tid)) + "\nNothing is complete until each node's report says COMPLETED."
     if action == "tree_status":
-        return _fmt_tree(_gt.status(int(p.get("id") or 0)))
+        tid = _int(p.get("id"))
+        return _fmt_tree(_gt.status(tid)) if tid else "Give the tree id."
     if action == "tree_cancel":
-        return _fmt_tree(_gt.cancel(int(p.get("id") or 0)))
+        tid = _int(p.get("id"))
+        return _fmt_tree(_gt.cancel(tid)) if tid else "Give the tree id."
     if action == "list":
         trees = _gt.list_trees()
         return "\n".join(f"#{t['id']} [{t['status']}] {t['title']}" for t in trees) or "No goal trees."

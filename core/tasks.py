@@ -185,6 +185,9 @@ def _init_schema() -> None:
         # Phase 4 / P4-02: the role a delegated task runs under (set by
         # orchestration code, never by the model).
         "ALTER TABLE tasks ADD COLUMN role TEXT DEFAULT NULL",
+        # Phase 4 review M1: the mode the task was created in (enforced for
+        # its steps, so delegation cannot escape the owner's mode).
+        "ALTER TABLE tasks ADD COLUMN mode TEXT DEFAULT NULL",
     ):
         try:
             _DB.execute(ddl)
@@ -287,6 +290,18 @@ def set_role(task_id: int, role_id: str) -> None:
         _DB.execute("UPDATE tasks SET role=? WHERE id=? AND role IS NULL",
                     (str(role_id), int(task_id)))
         _DB.commit()
+
+
+def set_mode(task_id: int, mode_id: str) -> None:
+    with _DB_LOCK:
+        _DB.execute("UPDATE tasks SET mode=? WHERE id=? AND mode IS NULL", (str(mode_id), int(task_id)))
+        _DB.commit()
+
+
+def mode_of(task_id: int) -> str | None:
+    with _DB_LOCK:
+        row = _DB.execute("SELECT mode FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+    return (row["mode"] if row else None) or None
 
 
 def role_of(task_id: int) -> str | None:

@@ -19,7 +19,6 @@ Stores read (each optional; a missing store becomes a MISSING line):
 from __future__ import annotations
 
 import datetime as _dt
-import json
 import sqlite3
 import threading
 import time
@@ -124,7 +123,8 @@ def _store(path: Path):
     """Read-only SQLite handle (None when the store file does not exist)."""
     if not path.exists():
         return None
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+    con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True,
+                          check_same_thread=False)                 # review L5
     con.row_factory = sqlite3.Row
     return con
 
@@ -194,11 +194,17 @@ def _projects(today: str, mem: Path) -> Section:
     if con is None:
         s.missing.append("no projects recorded (memory/projects.sqlite does not exist)")
         return s
-    active = _rows(con, "SELECT id, name FROM projects WHERE status IN ('active','planning')") or []
-    s.facts.append(Fact("Active projects", len(active), f"projects ids {_ids(active)}"))
+    active = _rows(con, "SELECT id, name FROM projects WHERE status IN ('active','planning')")
+    if active is None:                       # unreadable is MISSING, never 0 (review M6)
+        s.missing.append("projects table unreadable")
+    else:
+        s.facts.append(Fact("Active projects", len(active), f"projects ids {_ids(active)}"))
     late = _rows(con, "SELECT id, name, target_date FROM milestones WHERE status IN ('pending','slipped') "
-                      "AND target_date IS NOT NULL AND target_date < ?", (today,)) or []
-    s.facts.append(Fact("Overdue milestones", len(late), f"projects.milestones ids {_ids(late)}"))
+                      "AND target_date IS NOT NULL AND target_date < ?", (today,))
+    if late is None:
+        s.missing.append("milestones table unreadable")
+    else:
+        s.facts.append(Fact("Overdue milestones", len(late), f"projects.milestones ids {_ids(late)}"))
     con.close()
     return s
 
@@ -211,7 +217,11 @@ def overdue(today: Optional[str] = None, mem: Path = MEM) -> list:
     items: list = []
 
     def add(kind, rows, title_key, due_key, source):
-        for r in rows or []:
+        if rows is None:                     # unreadable store: say so (review M6)
+            items.append({"kind": "unreadable", "id": 0, "title": f"{source} could not be read",
+                          "due": None, "source": source})
+            return
+        for r in rows:
             items.append({"kind": kind, "id": r["id"], "title": str(r.get(title_key) or "")[:120],
                           "due": r.get(due_key), "source": f"{source}#{r['id']}"})
     con = _store(mem / "todos.sqlite")
@@ -278,9 +288,11 @@ def collect(today: Optional[str] = None, mem: Path = MEM) -> list:
     by_kind: dict = {}
     for it in od:
         by_kind.setdefault(it["kind"], []).append(it)
-    for kind, its in sorted(by_kind.items()):
+    for kind, its in sorted((k, v) for k, v in by_kind.items() if k != "unreadable"):
         work.facts.append(Fact(f"Overdue {kind}s", len(its),
                                ", ".join(i["source"] for i in its[:8]) + (" ..." if len(its) > 8 else "")))
+    if "unreadable" in by_kind:
+        work.missing += [i["title"] for i in by_kind.pop("unreadable")]
     if not od:
         work.facts.append(Fact("Overdue items", 0, "todos, milestones, invoices, bills, commitments, follow-ups"))
     sections.append(work)
@@ -311,26 +323,38 @@ def report_markdown(sections: list, *, title: str = "Business status report",
 
 
 # --------------------------------------------------------- deadline monitor
+DIGEST_MAX_ITEMS = 5
+
+
 def deadline_monitor(publish: Optional[Callable[[str], Any]] = None,
                      today: Optional[str] = None, mem: Path = MEM) -> int:
-    """Proactive monitoring (scheduler maintenance): notify the owner ONCE per
-    overdue item per day. Returns the number of new alerts."""
+    """Proactive monitoring (scheduler maintenance): ONE digest per day
+    (review M7: per-item pushes could flood the phone), listing the count by
+    kind and at most DIGEST_MAX_ITEMS titles. Returns 1 when a digest was
+    sent, else 0. Old dedup rows are pruned."""
     if _db is None:
         return 0
     today = today or _dt.date.today().isoformat()
-    sent = 0
-    for it in overdue(today, mem):
-        key = f"{today}:{it['source']}"
-        with _lock:
-            if _db.execute("SELECT 1 FROM alerts_sent WHERE key=?", (key,)).fetchone():
-                continue
-            _db.execute("INSERT INTO alerts_sent(key, at) VALUES(?,?)", (key, time.time()))
-            _db.commit()
-        text = f"SYS: Overdue {it['kind']}: {it['title']} (due {it['due']})"
-        if publish is not None:
-            publish(text)
-        else:
-            from core import notify
-            notify.publish(text, kind="deadline", dedup_key=key)
-        sent += 1
-    return sent
+    items = [i for i in overdue(today, mem) if i["kind"] != "unreadable"]
+    if not items:
+        return 0
+    key = f"digest:{today}"
+    with _lock:
+        if _db.execute("SELECT 1 FROM alerts_sent WHERE key=?", (key,)).fetchone():
+            return 0
+        _db.execute("INSERT INTO alerts_sent(key, at) VALUES(?,?)", (key, time.time()))
+        _db.execute("DELETE FROM alerts_sent WHERE at < ?", (time.time() - 30 * 86400,))
+        _db.commit()
+    counts: dict = {}
+    for it in items:
+        counts[it["kind"]] = counts.get(it["kind"], 0) + 1
+    head = ", ".join(f"{n} {k}{'s' if n != 1 else ''}" for k, n in sorted(counts.items()))
+    titles = "; ".join(it["title"][:40] for it in items[:DIGEST_MAX_ITEMS])
+    more = f" (+{len(items) - DIGEST_MAX_ITEMS} more)" if len(items) > DIGEST_MAX_ITEMS else ""
+    text = f"SYS: Overdue today: {head}. {titles}{more}. Say 'business overdue' for the list."
+    if publish is not None:
+        publish(text)
+    else:
+        from core import notify
+        notify.publish(text, kind="deadline", dedup_key=key)
+    return 1

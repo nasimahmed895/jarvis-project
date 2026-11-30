@@ -61,12 +61,30 @@ def test_unified_overdue_view(mem):
     assert all("#" in i["source"] for i in biz.overdue(TODAY, mem))
 
 
-def test_deadline_monitor_alerts_once_per_item_per_day(mem):
+def test_deadline_monitor_sends_one_capped_digest_per_day(mem):
     _seed(mem)
     got = []
-    assert biz.deadline_monitor(got.append, TODAY, mem) == 3
-    assert biz.deadline_monitor(got.append, TODAY, mem) == 0              # deduplicated
-    assert len(got) == 3 and all(g.startswith("SYS: Overdue") for g in got)
+    assert biz.deadline_monitor(got.append, TODAY, mem) == 1
+    assert biz.deadline_monitor(got.append, TODAY, mem) == 0              # once a day
+    assert len(got) == 1 and got[0].startswith("SYS: Overdue today:")
+    assert "1 commitment" in got[0] and "1 invoice" in got[0] and "1 milestone" in got[0]
+    assert biz.deadline_monitor(got.append, "2026-12-01", mem) == 1      # next day again
+
+
+def test_unreadable_store_is_missing_not_zero(mem):
+    (mem / "projects.sqlite").write_text("not a database")
+    md = biz.report_markdown(biz.collect(TODAY, mem), today=TODAY)
+    assert "Active projects: **0**" not in md and "unreadable" in md
+
+
+def test_progress_source_names_an_agent_inside_a_task(mem, monkeypatch):
+    from actions import business as tool
+    from core import taint
+    oid = biz.add_objective("x")
+    monkeypatch.setattr(taint, "current_task_id", lambda: 42)
+    tool.business({"action": "record_progress", "id": oid, "value": 3})
+    last = biz.list_objectives()[0]["last_update"]
+    assert last["source"].startswith("agent:") and "42" in last["source"]
 
 
 def test_objective_validation(mem):

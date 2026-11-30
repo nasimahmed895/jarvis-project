@@ -120,3 +120,34 @@ def test_unattended_work_cannot_touch_roles_modes_or_team():
     for tool, args in [("team", {"action": "delegate"}), ("team", {"action": "tree_create"}),
                        ("role", {"action": "create"}), ("mode", {"action": "set"})]:
         assert policy.evaluate(tool, args, kind="action", attended=False).action == policy.DENY
+
+
+# ----------------------------------------------------- Phase 4 review fixes
+def test_every_role_tool_fits_the_role_level():
+    from core import approval
+    for r in roles.BUILTIN.values():
+        for t in r.allowed_tools:
+            tool, _, action = t.partition(".")
+            lvl = approval.classify(tool, {"action": action} if action else {}).level
+            assert lvl <= r.max_level, (r.id, t, lvl)
+
+
+def test_delegated_work_keeps_the_owner_mode():
+    modes.set_mode("research")
+    tid = tasks.create_task("delegated from research mode")   # e.g. via agent/goal/team
+    assert tasks.mode_of(tid) == "research"
+    sid = tasks.add_step(tid, 1, "shell", "shell", {"command": "ls"}, [])
+    with confirm.step_scope(sid):
+        d = policy.evaluate("shell", {"command": "ls"}, kind="action")
+        assert d.action == policy.DENY and "research mode" in d.reason
+
+
+def test_role_lookup_failure_fails_closed(monkeypatch):
+    monkeypatch.setattr(tasks, "role_of", lambda tid: (_ for _ in ()).throw(RuntimeError("db")))
+    assert roles.role_for_task(5) is roles.DENY_ALL
+
+
+def test_creating_an_existing_custom_role_is_refused():
+    roles.save_custom({"id": "clerk_one", "allowed_tools": ["todo"]})
+    with pytest.raises(ValueError):
+        roles.save_custom({"id": "clerk_one", "allowed_tools": ["todo", "crm"]})

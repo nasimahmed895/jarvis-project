@@ -259,6 +259,14 @@ class GoalRunner:
                 self.store.set_blockers(run.id, list(run.blockers) + [
                     f"could not start the task: {_clip(exc, 300)}"])
                 return self.store.set_status(run.id, "failed")
+            if role_obj is not None:
+                from core import tasks as _tasks_v
+                if _tasks_v.role_of(task_id) != role_obj.id:
+                    # The role could not be attached: never run it unrestricted.
+                    _tasks_v.cancel_task(task_id)
+                    self.store.set_blockers(run.id, list(run.blockers) + [
+                        "the role could not be attached to the task; it was cancelled"])
+                    return self.store.set_status(run.id, "failed")
             self.store.link_task(run.id, task_id)
             if owner_confirms_single_provider:
                 self.store.add_note(run.id, OWNER_SELF_VERIFY_NOTE)
