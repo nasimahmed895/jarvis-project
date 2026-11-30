@@ -21,13 +21,9 @@ MAIN_SRC = (ROOT / "main.py").read_text(encoding="utf-8")
 
 
 def _load_key_fn(api_path):
-    tree = ast.parse(MAIN_SRC)
-    keep = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))
-            and n.name in ("MissingAPIKeyError", "_get_api_key")]
-    assert len(keep) == 2
-    ns = {"os": os, "json": json, "API_CONFIG_PATH": api_path}
-    exec(compile(ast.Module(body=keep, type_ignores=[]), "main.py", "exec"), ns)
-    return ns["_get_api_key"], ns["MissingAPIKeyError"]
+    """The real loader (core.runtime.lifecycle since Phase 3 / P3-03)."""
+    from core.runtime import lifecycle
+    return (lambda: lifecycle.get_live_api_key(api_path)), lifecycle.MissingAPIKeyError
 
 
 @pytest.fixture
@@ -182,9 +178,6 @@ def test_mcp_bad_config_is_notified(tmp_path):
 
 
 def test_shutdown_helper_runs_every_step_even_if_one_fails():
-    tree = ast.parse(MAIN_SRC)
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-              and n.name == "_shutdown_subsystems")
     calls = []
 
     class Logger:
@@ -202,10 +195,15 @@ def test_shutdown_helper_runs_every_step_even_if_one_fails():
         def shutdown(self):
             calls.append(("mcp-stopped", None))
 
-    ns = {"get_logger": lambda n: Logger(), "startup_status": ss}
-    exec(compile(ast.Module(body=[fn], type_ignores=[]), "main.py", "exec"), ns)
+    from core.runtime import lifecycle
+    import pytest as _pt
+    mp = _pt.MonkeyPatch()
+    mp.setattr(lifecycle, "get_logger", lambda n: Logger())
     jarvis = type("J", (), {"_ptt": PTT(), "_mcp": MCP()})()
-    ns["_shutdown_subsystems"](jarvis)
+    try:
+        lifecycle.shutdown_subsystems(jarvis)
+    finally:
+        mp.undo()
     assert ("error", "push_to_talk") in calls
     assert ("mcp-stopped", None) in calls and ("info", "mcp") in calls
     assert ("info", "goal_runner") in calls

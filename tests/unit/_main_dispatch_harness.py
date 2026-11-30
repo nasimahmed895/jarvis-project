@@ -14,8 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-METHODS = ("_native_tool_names", "_tool_kind", "_approved_rerun", "_bounded",
-           "_agent_dispatch", "_agent_dispatch_body", "_execute_tool_inner")
+# Methods still defined on JarvisLive in main.py (the dispatch helpers moved
+# to core.runtime.dispatch.DispatchMixin in Phase 3 / P3-03 and are inherited).
+METHODS = ("_agent_dispatch", "_agent_dispatch_body", "_execute_tool_inner")
 
 
 @dataclass
@@ -82,11 +83,10 @@ def build(actions=None, plugins=None, mcp=None, native=("save_memory",)):
     for n in cls.body:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in METHODS:
             found[n.name] = n
-        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "_WORKER_INLINE" for t in n.targets):
-            found["_WORKER_INLINE"] = n
     assert set(METHODS) <= set(found), set(METHODS) - set(found)
 
     from core import confirm as confirm_gate
+    from core.runtime.dispatch import DispatchMixin
     from core import policy as central_policy
     from core.worker import run_in_thread
     ns = {
@@ -95,17 +95,20 @@ def build(actions=None, plugins=None, mcp=None, native=("save_memory",)):
         "run_in_thread": run_in_thread, "agent_journal": _Journal,
         "traceback": traceback, "threading": __import__("threading"),
         "TOOL_DECLARATIONS": [{"name": n} for n in native],
+        "DispatchMixin": DispatchMixin,
         "update_memory": lambda d: None, "search_memory": lambda q, limit=8: "",
         "get_system_status": lambda: "ok",
         "print": lambda *a, **k: None,
         "_TOOL_POOL": __import__("concurrent.futures", fromlist=["x"]).ThreadPoolExecutor(4),
     }
-    body = [found["_WORKER_INLINE"]] + [found[m] for m in METHODS]
-    klass = ast.ClassDef(name="Harness", bases=[], keywords=[], body=body, decorator_list=[])
+    body = [found[m] for m in METHODS]
+    klass = ast.ClassDef(name="Harness", bases=[ast.Name(id="DispatchMixin", ctx=ast.Load())],
+                         keywords=[], body=body, decorator_list=[])
     mod = ast.Module(body=[klass], type_ignores=[])
     ast.fix_missing_locations(mod)
     exec(compile(mod, str(ROOT / "main.py"), "exec"), ns)
     h = ns["Harness"]()
+    h.TOOL_DECLARATIONS = [{"name": n} for n in native]
     h._action_registry = Registry(actions)
     h._plugin_registry = Registry(plugins)
     h._mcp = MCP(mcp)

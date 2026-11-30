@@ -37,12 +37,7 @@ for _stream in ("stdout", "stderr"):
 import asyncio
 import os
 from types import SimpleNamespace
-from concurrent.futures import ThreadPoolExecutor
-
-# Live tool calls run on their OWN bounded pool (review M2): a tool that hangs
-# past its timeout keeps a thread, but can no longer starve asyncio's default
-# executor that the rest of the app relies on.
-_TOOL_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="tool")
+from core.runtime.dispatch import DispatchMixin, TOOL_POOL as _TOOL_POOL  # P3-03
 from contextlib import AsyncExitStack, asynccontextmanager
 import re
 import threading
@@ -323,43 +318,13 @@ def _render_prompt(template: str, values: dict) -> str:
     return out
 
 
-class MissingAPIKeyError(RuntimeError):
-    """No Gemini key anywhere JARVIS looks. The message says where to put one
-    and never contains a key."""
+# Live API key loading lives in core/runtime/lifecycle.py (Phase 3 / P3-03).
+from core.runtime.lifecycle import MissingAPIKeyError  # noqa: E402,F401  (re-export)
 
 
 def _get_api_key() -> str:
-    """The Gemini key for the Live session, from the same sources as every
-    side call: GEMINI_API_KEY env var, then the OS keychain, then
-    config/api_keys.json (path anchored to this file, not the CWD).
-
-    Before Phase 0 this read only the JSON file; a missing file or key raised
-    a bare FileNotFoundError/KeyError that the run loop retried every 3 s
-    forever with nothing on screen, and a key stored only in the keychain was
-    ignored. No placeholder is ever substituted."""
-    env = os.environ.get("GEMINI_API_KEY", "").strip()
-    if env:
-        return env
-    # P3-01: the setup screen now writes the Keychain (and deletes a stale
-    # keychain copy when it has to fall back to the file), so the keychain
-    # is current; the 0600 file is the fallback / legacy location.
-    try:
-        from core import secrets as _sec
-        key = (_sec.keychain_get("gemini_api_key") or "").strip()
-    except Exception:
-        key = ""
-    if key:
-        return key
-    try:
-        with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-            key = str(json.load(f).get("gemini_api_key") or "").strip()
-    except Exception:
-        key = ""
-    if key:
-        return key
-    raise MissingAPIKeyError(
-        "No Gemini API key found. Enter it in the setup screen, or set the "
-        f"GEMINI_API_KEY environment variable, or add \"gemini_api_key\" to {API_CONFIG_PATH}.")
+    from core.runtime import lifecycle as _lc
+    return _lc.get_live_api_key(API_CONFIG_PATH)
 
 
 def _load_system_prompt() -> str:
@@ -689,10 +654,11 @@ def _keep_context_of(exc: BaseException) -> bool:
     return True
 
 
-class JarvisLive:
+class JarvisLive(DispatchMixin):
+    TOOL_DECLARATIONS = TOOL_DECLARATIONS     # read by DispatchMixin (P3-03)
     def __init__(self, ui: JarvisUI):
         self.ui             = ui
-        self._asst_name     = "JARVI    S"   # updated each session from config
+        self._asst_name     = "JARVIS"   # updated each session from config
         self.session              = None
         self.audio_in_queue       = None
         self.out_queue            = None
@@ -1500,76 +1466,8 @@ class JarvisLive:
             self._in_tool_call = False
 
     # ── Central authorization (Phase 0 / C3) ──────────────────────────────
-    _WORKER_INLINE = frozenset({"system_status", "recall_memory", "save_memory", "undo"})
-
-    def _native_tool_names(self) -> frozenset:
-        names = getattr(self, "_native_names_cache", None)
-        if names is None:
-            names = frozenset(
-                (d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))
-                for d in TOOL_DECLARATIONS)
-            self._native_names_cache = names
-        return names
-
-    def _tool_kind(self, name: str, *, worker: bool = False) -> str:
-        """Which registry owns `name`, in the SAME order each dispatcher
-        uses, so the policy classifies the handler that will actually run."""
-        if worker:
-            if name.startswith("mcp__") and self._mcp.has(name):
-                return central_policy.MCP
-            if self._action_registry.has(name):
-                return central_policy.ACTION
-            if self._plugin_registry.has(name):
-                return central_policy.PLUGIN
-            if name in self._WORKER_INLINE:
-                return central_policy.NATIVE
-            return central_policy.UNKNOWN
-        if name in self._native_tool_names() and not self._action_registry.has(name):
-            return central_policy.NATIVE
-        if self._action_registry.has(name):
-            return central_policy.ACTION
-        if name.startswith("mcp__") and self._mcp.has(name):
-            return central_policy.MCP
-        if self._plugin_registry.has(name):
-            return central_policy.PLUGIN
-        if name in self._native_tool_names():
-            return central_policy.NATIVE
-        return central_policy.UNKNOWN
-
-    async def _bounded(self, name: str, fut):
-        """P2-04: every live tool call has a wall-clock budget. On timeout the
-        model gets a typed FAILED result saying the outcome is UNKNOWN (the
-        thread may still finish), never a silent hang or a fake success."""
-        from core import tool_result as _tr
-        limit = _tr.timeout_for(name)
-        try:
-            return await asyncio.wait_for(fut, timeout=limit)
-        except (asyncio.TimeoutError, TimeoutError):
-            return _tr.timed_out(name, limit)
-
-    def _approved_rerun(self, coro_factory):
-        """Build the callable core.confirm runs (off the Qt thread) after a
-        human accepts: it re-enters the dispatcher on the event loop with the
-        one-time grant and returns the tool's text result."""
-        loop = self._loop
-
-        def _run(grant, frozen_args):
-            if loop is None or loop.is_closed():
-                raise RuntimeError("the session that requested this approval has ended")
-            fut = asyncio.run_coroutine_threadsafe(coro_factory(grant, frozen_args), loop)
-            try:
-                out = fut.result(timeout=900)
-            except TimeoutError:
-                fut.cancel()
-                raise
-            # The live path returns a FunctionResponse; the owner (and the
-            # worker's outcome listener) need the tool's own result text.
-            resp = getattr(out, "response", None)
-            if isinstance(resp, dict):
-                r = resp.get("result", "Done.")
-                return r if isinstance(r, str) else str(r)    # keeps RefusalStr
-            return out
-        return _run
+    # Dispatch/authorization helpers live in core/runtime/dispatch.py
+    # (DispatchMixin) since Phase 3 / P3-03.
 
     async def _execute_tool_inner(self, fc, _grant=None) -> types.FunctionResponse:
         name = fc.name
@@ -3518,30 +3416,8 @@ class JarvisLive:
             await asyncio.sleep(delay)
 
 def _shutdown_subsystems(jarvis) -> None:
-    """Best-effort, bounded cleanup when the window closes. Before Phase 0 the
-    process simply ended: MCP child processes could be orphaned and the goal
-    sweep / push-to-talk threads were never stopped. Each step is isolated so
-    one failure cannot skip the rest, and failures are logged, not hidden."""
-    log = get_logger("jarvis.shutdown")
-    steps = []
-    if jarvis is not None:
-        steps.append(("push_to_talk", lambda: jarvis._ptt.stop() if getattr(jarvis, "_ptt", None) else None))
-        steps.append(("mcp", lambda: jarvis._mcp.shutdown() if getattr(jarvis, "_mcp", None) else None))
-    try:
-        from core.goal_runner import shutdown as _gr_shutdown
-        steps.append(("goal_runner", lambda: _gr_shutdown(3.0)))
-        from core.notify import stop_drain_thread as _stop_notify
-        steps.append(("notifications", lambda: _stop_notify(2.0)))
-        from core.scheduler import get_scheduler as _get_sched
-        steps.append(("scheduler", lambda: _get_sched() and _get_sched().stop_background(3.0)))
-    except Exception as e:
-        log.error("shutdown: goal_runner import failed: %s", type(e).__name__)
-    for name, fn in steps:
-        try:
-            fn()
-            log.info("shutdown: %s stopped", name)
-        except Exception as e:
-            log.error("shutdown: %s failed: %s", name, startup_status.describe_exception(e))
+    from core.runtime import lifecycle as _lc
+    _lc.shutdown_subsystems(jarvis)
 
 
 def main():

@@ -101,16 +101,12 @@ def test_migration_script_never_prints_a_key(kr, tmp_path, capsys):
 
 
 def test_live_key_loader_prefers_env_then_keychain_then_file(kr, tmp_path, monkeypatch):
-    import ast
-    src = (ROOT / "main.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    keep = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))
-            and n.name in ("MissingAPIKeyError", "_get_api_key")]
+    from core.runtime import lifecycle
     cfg = tmp_path / "api_keys.json"
     cfg.write_text(json.dumps({"gemini_api_key": "AIzaFILE"}))
-    ns = {"os": os, "json": json, "API_CONFIG_PATH": cfg}
-    exec(compile(ast.Module(body=keep, type_ignores=[]), "main.py", "exec"), ns)
-    get = ns["_get_api_key"]
+
+    def get():
+        return lifecycle.get_live_api_key(cfg)
     assert get() == "AIzaFILE"
     secrets.set_api_key("gemini_api_key", "AIzaKEYCHAIN")
     assert get() == "AIzaKEYCHAIN"

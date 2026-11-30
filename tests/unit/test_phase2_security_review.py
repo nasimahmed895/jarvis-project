@@ -148,7 +148,9 @@ def test_navigation_and_youtube_play_have_side_effects():
 
 def test_live_tools_run_on_a_dedicated_bounded_pool():
     src = open("main.py", encoding="utf-8").read()
-    assert "_TOOL_POOL = ThreadPoolExecutor(max_workers=8" in src
+    from core.runtime import dispatch                      # moved here in P3-03
+    assert dispatch.TOOL_POOL._max_workers == 8
+    assert "TOOL_POOL as _TOOL_POOL" in src
     assert "run_in_executor(\n                    None, lambda: self._action_registry.run" not in src.replace("\r\n", "\n")
 
 
