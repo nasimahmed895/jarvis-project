@@ -1,8 +1,15 @@
 # State
 
-phase: not_started
-last_completed_task: null
-next_task: null
-blocking: null
-last_checkpoint: null
+phase: cycle-1 COMPLETE — AWAITING OWNER APPROVAL (do not start cycle 2 automatically)
+last_completed_task: units A (providers) + B (safety) committed; full gates green (909 passed, 4 skipped)
+next_task: owner review of reports/CYCLE1_REPORT.md; approve cycle 2 scope
+blocking: owner approval; temporary Gemini key not provided (live tests/bench not run)
+last_checkpoint: 2026-11-30
 
+## Workspace
+- Protected original: /Users/pcm1-v4/Desktop/root/project/jarvis-project (agentick-mode @ 38fa749, untouched)
+- Dev worktree: /Users/pcm1-v4/Desktop/root/project/jarvis-dev (dev/cycle-1 @ 9e672bc)
+- Backup: /Users/pcm1-v4/Desktop/root/project/jarvis-backups/ ; tag backup/pre-cycle-1
+
+## Resume
+Read reports/CYCLE1_REPORT.md, reports/model_usage.md, DECISIONS.md.
