@@ -106,6 +106,8 @@ Goal: the owner delegates business goals to role-based agents that act inside po
 
 ## Phase 5: External Reach and Release Preparation
 
+**Status (2026-11-30):** P5.1 (Gmail and Calendar only; social media deferred), P5.3 and P5.5 IMPLEMENTED on `dev/phase-5`. P5.2 is a design only, with phone approval BLOCKED. P5.4 offline fallback is IMPLEMENTED, with the recognizer not wired. Live checks are pending (V5-xx). See `JARVIS_PHASE_5_COMPLETION_REPORT.md`.
+
 | ID | Task | Exit | Pending | Effort |
 |---|---|---|---|---|
 | P5.1 | Real connectors with official APIs only: Gmail/Google Calendar first, then social media in sandbox mode. Publishing and sending are always LVL3. Connector status is tagged | Contract tests against recorded fixtures; policy tests | real OAuth and accounts | L |

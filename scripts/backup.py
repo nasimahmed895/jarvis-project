@@ -6,6 +6,7 @@
     python3 scripts/backup.py list
     python3 scripts/backup.py verify  backups/jarvis-backup-....tar.gz
     python3 scripts/backup.py restore backups/jarvis-backup-....tar.gz [--force] [--apply-preferences]
+                                     [--trust-unsigned] [--include-security-state]
 
 Quit JARVIS before restoring.
 
@@ -29,19 +30,34 @@ What it never contains
     key too.
 
 Every archive carries MANIFEST.json (app version, data version, sha256 + size
-per file). Restore verifies the manifest and every hash BEFORE writing
-anything, refuses absolute paths, '..', links/devices, unexpected files and
-code files, refuses to overwrite existing data without --force, and always
-writes a "pre-restore" safety backup before it overwrites anything.
-Archives are created 0600 inside a 0700 directory (backups/ is gitignored).
+per file) and, when a keychain is reachable, MANIFEST.sig: an HMAC-SHA256 of
+the manifest with a random key kept in the macOS Keychain ("backup_hmac_key",
+created on the first backup). The hashes only detect corruption - anyone can
+recompute them - so AUTHENTICITY rests on the signature alone:
+  * unsigned / invalid / unverifiable archives are refused unless
+    --trust-unsigned;
+  * security-relevant state (core.release_safety.SECURITY_STATE_GLOBS:
+    approval policy, providers, schedules, roles, mode, approval records,
+    connectors, offline voice) is NEVER restored by default; it needs
+    --include-security-state AND a valid signature, and each such file that
+    would change is printed before anything is written.
+Restore checks every hash BEFORE writing anything, refuses absolute paths,
+'..', links/devices, unexpected files, code files and the excluded
+directories (all path rules are case-insensitive, like APFS), refuses to
+overwrite existing data without --force, and always writes a "pre-restore"
+safety backup before it overwrites anything.
+Archives are created 0600; backups/ is 0700 and gitignored. A --dest folder
+you name is only made 0700 if this script creates it.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import io
 import json
 import os
+import secrets as _pysecrets
 import shutil
 import sqlite3
 import stat
@@ -97,14 +113,86 @@ def default_backup_dir(root: Path) -> Path:
     return Path(root) / "backups"
 
 
-def _ensure_private_dir(d: Path) -> Path:
-    d.mkdir(parents=True, exist_ok=True)
+def _ensure_private_dir(d: Path, *, owned: bool = False) -> Path:
+    """Create `d` (and missing parents) 0700. Only directories THIS call
+    created are chmod'ed - plus `d` itself when `owned` (the script's own
+    backups/ folder). A user-named existing directory such as `--dest ~` is
+    never re-permissioned (the archives inside are 0600 regardless)."""
+    created = []
+    p = Path(d)
+    while not (p.exists() or p.is_symlink()) and p != p.parent:
+        created.append(p)
+        p = p.parent
+    Path(d).mkdir(parents=True, exist_ok=True)
+    targets = list(created)
+    if owned and Path(d) not in targets and not Path(d).is_symlink():
+        targets.append(Path(d))
     if os.name == "posix":
-        try:
-            os.chmod(d, 0o700)
-        except OSError:
-            pass
-    return d
+        for t in targets:
+            try:
+                os.chmod(t, 0o700)
+            except OSError:
+                pass
+    return Path(d)
+
+
+# ── manifest signing (HMAC-SHA256, key in the macOS Keychain) ────────────────
+
+HMAC_KEY_NAME = "backup_hmac_key"
+SIG_NAME = "MANIFEST.sig"
+SIG_VALID = "valid"
+
+
+def _hmac_key(create: bool) -> bytes | None:
+    """The backup signing key from the OS keychain (never from a file).
+    With `create`, a new random key is stored on first use. None when no
+    keychain is reachable - backups are then UNSIGNED and say so."""
+    try:
+        from core import secrets as _sec
+    except Exception:
+        return None
+    k = _sec.keychain_get(HMAC_KEY_NAME)
+    if k:
+        return k.encode("utf-8")
+    if not create:
+        return None
+    new = _pysecrets.token_hex(32)
+    if _sec.store_secret(HMAC_KEY_NAME, new) == "keychain":
+        return new.encode("utf-8")
+    return None
+
+
+def _key_id(key: bytes) -> str:
+    return hashlib.sha256(b"jarvis-backup-key-id:" + key).hexdigest()[:16]
+
+
+def _signature_bytes(manifest_bytes: bytes, key: bytes) -> bytes:
+    mac = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest()
+    return json.dumps({"alg": "HMAC-SHA256", "key_id": _key_id(key), "mac": mac}).encode("utf-8")
+
+
+def _signature_status(manifest_bytes: bytes, sig_bytes: bytes | None) -> str:
+    """'valid' | 'unsigned' | 'invalid' | 'unverifiable (...)'. Only 'valid'
+    proves the manifest (and through its hashes, every file) was written by
+    a backup made with THIS Mac's keychain key."""
+    if sig_bytes is None:
+        return "unsigned"
+    try:
+        sig = json.loads(sig_bytes.decode("utf-8"))
+        mac, kid = str(sig["mac"]), str(sig["key_id"])
+        if sig.get("alg") != "HMAC-SHA256":
+            return "invalid"
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        return "invalid"
+    key = _hmac_key(create=False)
+    if key is None:
+        return "unverifiable (no signing key in this Mac's keychain)"
+    want = hmac.new(key, manifest_bytes, hashlib.sha256).hexdigest()
+    if hmac.compare_digest(mac, want):
+        return SIG_VALID
+    if kid != _key_id(key):
+        return "unverifiable (signed with a different key)"
+    return "invalid"
 
 
 def _sha256_file(p: Path) -> tuple[str, int]:
@@ -158,7 +246,7 @@ def _walk_memory(root: Path, skipped: list[str]):
             rel = (dp / d).relative_to(root).as_posix()
             if d == "__pycache__":
                 continue
-            if rel in MEMORY_EXCLUDE_DIRS:
+            if _rs.norm_path(rel) in MEMORY_EXCLUDE_DIRS:
                 skipped.append(f"{rel}/ (re-downloadable models)")
                 continue
             if (dp / d).is_symlink():
@@ -171,12 +259,12 @@ def _walk_memory(root: Path, skipped: list[str]):
             rel = p.relative_to(root).as_posix()
             if _rs.is_code_path(rel):
                 continue
-            if rel.endswith(_SIDE_SUFFIXES):
+            if _rs.norm_path(rel).endswith(_SIDE_SUFFIXES):
                 continue                     # folded in by the sqlite backup API
             if p.is_symlink() or not stat.S_ISREG(os.lstat(p).st_mode):
                 skipped.append(f"{rel} (not a regular file)")
                 continue
-            if rel in MEMORY_EXCLUDE or _rs.is_secret_path(rel):
+            if _rs.norm_path(rel) in MEMORY_EXCLUDE or _rs.is_secret_path(rel):
                 skipped.append(f"{rel} (secret/ephemeral)")
                 continue
             yield rel, p
@@ -239,7 +327,8 @@ def create_backup(root: Path | str | None = None, dest_dir: Path | str | None = 
                   label: str = "") -> Path:
     """Write a backup archive and return its path."""
     root = Path(root) if root is not None else ROOT
-    dest = _ensure_private_dir(Path(dest_dir) if dest_dir else default_backup_dir(root))
+    dest = _ensure_private_dir(Path(dest_dir) if dest_dir else default_backup_dir(root),
+                               owned=not dest_dir)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=str(dest)))
     skipped: list[str] = []
     entries: list[dict] = []
@@ -294,11 +383,17 @@ def create_backup(root: Path | str | None = None, dest_dir: Path | str | None = 
                                    "memory/session_handle.json",
                                    "token/credential/client-secret/.env files"],
         }
+        key = _hmac_key(create=True)
+        manifest["signature"] = ("HMAC-SHA256, key in the macOS Keychain" if key else
+                                 "NONE: no keychain reachable, this backup is UNSIGNED")
         mbytes = json.dumps(manifest, indent=2).encode("utf-8")
+        sig = _signature_bytes(mbytes, key) if key else None
         path, fd = _new_archive_path(dest, label)
         try:
             with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
                 tar.addfile(_tarinfo(MANIFEST_NAME, len(mbytes), now), io.BytesIO(mbytes))
+                if sig is not None:
+                    tar.addfile(_tarinfo(SIG_NAME, len(sig), now), io.BytesIO(sig))
                 for e, f in zip(entries, files, strict=True):
                     with open(e["staged"], "rb") as fh:
                         tar.addfile(_tarinfo(DATA_PREFIX + e["path"], f["size"], now), fh)
@@ -321,6 +416,8 @@ def list_backups(root: Path | str | None = None, dest_dir: Path | str | None = N
     return sorted(d.glob("jarvis-backup-*.tar.gz")) if d.is_dir() else []
 
 
+
+
 # ── verify / restore ─────────────────────────────────────────────────────────
 
 def _check_member_name(name: str) -> str:
@@ -333,21 +430,25 @@ def _check_member_name(name: str) -> str:
 
 
 def _check_target_rel(rel: str) -> None:
+    """Every rule compares CASEFOLDED paths (APFS is case-insensitive)."""
     _check_member_name(rel)
-    if rel != PREFS_REL and (_rs.is_secret_path(rel) or rel in MEMORY_EXCLUDE):
+    n = _rs.norm_path(rel)
+    if n != PREFS_REL and (_rs.is_secret_path(rel) or n in MEMORY_EXCLUDE):
         raise RestoreError(f"archive contains a secret file, refusing: {rel!r}")
     if _rs.is_code_path(rel):
         raise RestoreError(f"archive contains a code file, refusing: {rel!r}")
-    allowed = rel.startswith("memory/") or rel in CONFIG_FILES or rel == PREFS_REL
+    if any(n == d or n.startswith(d + "/") for d in MEMORY_EXCLUDE_DIRS):
+        raise RestoreError(f"archive writes into an excluded directory, refusing: {rel!r}")
+    allowed = n.startswith("memory/") or n in CONFIG_FILES or n == PREFS_REL
     if not allowed:
         raise RestoreError(f"archive tries to write outside memory/ and the allowed config files: {rel!r}")
-    if rel.endswith(_SIDE_SUFFIXES):
+    if n.endswith(_SIDE_SUFFIXES):
         raise RestoreError(f"archive contains a SQLite side file, refusing: {rel!r}")
 
 
-def _read_and_check(archive: Path, staging: Path | None) -> dict:
+def _read_and_check(archive: Path, staging: Path | None) -> tuple[dict, str]:
     """Validate the archive. With `staging`, also extract every file there
-    (hash-verified). Returns the manifest."""
+    (hash-checked against the manifest). Returns (manifest, signature status)."""
     if not archive.is_file():
         raise RestoreError(f"no such backup: {archive}")
     try:
@@ -359,6 +460,7 @@ def _read_and_check(archive: Path, staging: Path | None) -> dict:
         if len(members) > MAX_MEMBERS:
             raise RestoreError("archive has too many members")
         seen: dict[str, tarfile.TarInfo] = {}
+        folded: set[str] = set()
         total = 0
         for m in members:
             name = _check_member_name(m.name)
@@ -366,17 +468,26 @@ def _read_and_check(archive: Path, staging: Path | None) -> dict:
                 raise RestoreError(f"archive contains a link, refusing: {name!r}")
             if not (m.isfile() or m.isdir()):
                 raise RestoreError(f"archive contains a special file, refusing: {name!r}")
-            if name in seen:
+            if name in seen or name.casefold() in folded:
                 raise RestoreError(f"archive contains a duplicate entry: {name!r}")
             seen[name] = m
+            folded.add(name.casefold())
             total += max(m.size, 0)
             if total > MAX_TOTAL_BYTES:
                 raise RestoreError("archive is larger than the restore limit")
         mm = seen.get(MANIFEST_NAME)
         if mm is None or not mm.isfile() or mm.size > MAX_MANIFEST_BYTES:
             raise RestoreError("archive has no valid MANIFEST.json")
+        mbytes = tar.extractfile(mm).read()
+        sm = seen.get(SIG_NAME)
+        sig_bytes = None
+        if sm is not None:
+            if not sm.isfile() or sm.size > 4096:
+                raise RestoreError("archive has a malformed MANIFEST.sig")
+            sig_bytes = tar.extractfile(sm).read()
+        sig_status = _signature_status(mbytes, sig_bytes)
         try:
-            manifest = json.loads(tar.extractfile(mm).read().decode("utf-8"))
+            manifest = json.loads(mbytes.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as e:
             raise RestoreError("MANIFEST.json is not valid JSON") from e
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT \
@@ -397,7 +508,7 @@ def _read_and_check(archive: Path, staging: Path | None) -> dict:
             listed[f["path"]] = f
         data_files = {n[len(DATA_PREFIX):]: m for n, m in seen.items()
                       if n.startswith(DATA_PREFIX) and m.isfile()}
-        stray = [n for n, m in seen.items() if m.isfile() and n != MANIFEST_NAME
+        stray = [n for n, m in seen.items() if m.isfile() and n not in (MANIFEST_NAME, SIG_NAME)
                  and not n.startswith(DATA_PREFIX)]
         if stray or set(data_files) != set(listed):
             extra = sorted(set(data_files) - set(listed)) + stray
@@ -407,7 +518,7 @@ def _read_and_check(archive: Path, staging: Path | None) -> dict:
         for rel, f in listed.items():
             m = data_files[rel]
             if m.size != f["size"]:
-                raise RestoreError(f"size mismatch for {rel}")
+                raise RestoreError(f"size of {rel} does not match the manifest (corrupt or altered)")
             src = tar.extractfile(m)
             h = hashlib.sha256()
             out = None
@@ -424,13 +535,20 @@ def _read_and_check(archive: Path, staging: Path | None) -> dict:
                 if out:
                     out.close()
             if h.hexdigest() != f["sha256"]:
-                raise RestoreError(f"hash mismatch for {rel}: the backup is corrupt or was modified")
-    return manifest
+                # A matching hash would NOT prove authenticity (anyone can
+                # recompute the manifest); only a valid signature does.
+                raise RestoreError(f"hash mismatch for {rel}: content does not match the "
+                                   "manifest (corrupt or altered)")
+    return manifest, sig_status
 
 
 def verify_backup(archive: Path | str) -> dict:
-    """Validate structure, manifest and every hash without writing anything."""
-    return _read_and_check(Path(archive), None)
+    """Check structure and that every file matches the manifest hashes,
+    without writing anything. The returned manifest carries
+    `signature_status`; only "valid" means the archive is authentic."""
+    manifest, sig = _read_and_check(Path(archive), None)
+    manifest["signature_status"] = sig
+    return manifest
 
 
 def _inside(path: Path, base: Path) -> bool:
@@ -448,16 +566,54 @@ def _inside(path: Path, base: Path) -> bool:
 
 
 def restore_backup(archive: Path | str, root: Path | str | None = None, *, force: bool = False,
-                   apply_preferences: bool = False,
-                   safety_dir: Path | str | None = None) -> dict:
+                   apply_preferences: bool = False, safety_dir: Path | str | None = None,
+                   trust_unsigned: bool = False, include_security_state: bool = False,
+                   log=print) -> dict:
+    """Restore `archive` into `root`.
+
+    Authenticity: the manifest must carry a VALID HMAC signature made with
+    this Mac's keychain key. Unsigned / invalid / unverifiable archives are
+    refused unless `trust_unsigned`.
+    Security-relevant state (core.release_safety.SECURITY_STATE_GLOBS:
+    approval policy, providers, schedules, roles, mode, approvals,
+    connectors, offline voice) is NEVER restored by default; it needs
+    `include_security_state` AND a valid signature, and every such file that
+    would change is reported through `log` before anything is written.
+    """
     root = Path(root) if root is not None else ROOT
     archive = Path(archive)
-    work = _ensure_private_dir(default_backup_dir(root))
+    work = _ensure_private_dir(default_backup_dir(root), owned=True)
     staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=str(work)))
     try:
-        manifest = _read_and_check(archive, staging)
-        files = [f for f in manifest["files"] if f["path"] != PREFS_REL]
+        manifest, sig = _read_and_check(archive, staging)
+        if sig != SIG_VALID:
+            if include_security_state:
+                raise RestoreError(f"backup signature is {sig}: --include-security-state needs a "
+                                   "validly signed backup made on this Mac")
+            if apply_preferences:
+                raise RestoreError(f"backup signature is {sig}: --apply-preferences needs a "
+                                   "validly signed backup made on this Mac")
+            if not trust_unsigned:
+                raise RestoreError(f"backup signature is {sig}: its contents cannot be shown to "
+                                   "come from your own backup. Re-run with --trust-unsigned to "
+                                   "restore personal data anyway (security-relevant state is "
+                                   "never restored from such a backup)")
+            log(f"WARNING: restoring a backup whose signature is {sig} (--trust-unsigned)")
+
+        all_files = [f for f in manifest["files"] if f["path"] != PREFS_REL]
         has_prefs = any(f["path"] == PREFS_REL for f in manifest["files"])
+        sec_files = [f for f in all_files if _rs.is_security_state(f["path"])]
+        files = [f for f in all_files if not _rs.is_security_state(f["path"])]
+        excluded = [] if include_security_state else [f["path"] for f in sec_files]
+        sec_changes: list[str] = []
+        if include_security_state:
+            for f in sec_files:
+                target = root / f["path"]
+                if not target.exists():
+                    sec_changes.append(f"{f['path']} (new)")
+                elif not target.is_file() or _sha256_file(target)[0] != f["sha256"]:
+                    sec_changes.append(f"{f['path']} (changed)")
+            files = all_files
 
         conflicts = []
         for f in files:
@@ -478,6 +634,10 @@ def restore_backup(archive: Path | str, root: Path | str | None = None, *, force
             raise RestoreError(f"{len(conflicts)} existing file(s) would be overwritten "
                                f"(e.g. {', '.join(conflicts[:5])}); re-run with --force "
                                "(a safety backup is made first)")
+
+        # Report security-state changes BEFORE anything is written.
+        for c in sec_changes:
+            log(f"SECURITY STATE will change: {c}")
 
         safety = None
         if conflicts:
@@ -512,12 +672,18 @@ def restore_backup(archive: Path | str, root: Path | str | None = None, *, force
             prefs_applied = True
 
         notes = []
+        if excluded:
+            notes.append(f"{len(excluded)} security-relevant file(s) were NOT restored "
+                         f"({', '.join(excluded[:6])}); use --include-security-state with a "
+                         "signed backup if you really want them back")
         if manifest.get("data_version", 0) < _v.DATA_VERSION:
             notes.append("restored data is older than this code: run "
                          "python3 scripts/upgrade.py --migrate")
         return {"restored": [f["path"] for f in files], "safety_backup": str(safety) if safety else None,
                 "preferences_applied": prefs_applied, "backup_app_version": manifest.get("app_version"),
-                "backup_data_version": manifest.get("data_version"), "notes": notes}
+                "backup_data_version": manifest.get("data_version"), "signature": sig,
+                "excluded_security_state": excluded, "security_state_changes": sec_changes,
+                "notes": notes}
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -532,13 +698,20 @@ def main(argv=None) -> int:
     c.add_argument("--dest", default=None, help="output directory (default: backups/)")
     c.add_argument("--label", default="", help="short tag added to the file name")
     sub.add_parser("list", help="list backups in backups/")
-    v = sub.add_parser("verify", help="check an archive's manifest and hashes")
+    v = sub.add_parser("verify", help="check an archive's manifest, hashes and signature")
     v.add_argument("archive")
     r = sub.add_parser("restore", help="restore an archive")
     r.add_argument("archive")
     r.add_argument("--force", action="store_true", help="allow overwriting existing data")
     r.add_argument("--apply-preferences", action="store_true",
-                   help="merge the saved non-secret preferences into config/api_keys.json")
+                   help="merge the saved non-secret preferences into config/api_keys.json "
+                        "(signed backups only)")
+    r.add_argument("--trust-unsigned", action="store_true",
+                   help="restore personal data from an unsigned/unverifiable backup "
+                        "(security-relevant state is still never restored)")
+    r.add_argument("--include-security-state", action="store_true",
+                   help="also restore approval policy, providers, schedules, roles, mode, "
+                        "approvals, connectors, offline voice (signed backups only)")
     a = ap.parse_args(argv)
     root = Path(a.root)
     try:
@@ -548,6 +721,11 @@ def main(argv=None) -> int:
             m = verify_backup(p)
             print(f"Backup written: {p}")
             print(f"  {len(m['files'])} file(s), app {m['app_version']}, data v{m['data_version']}")
+            if m["signature_status"] == SIG_VALID:
+                print("  signed: HMAC-SHA256 with the key in your macOS Keychain")
+            else:
+                print("  WARNING: UNSIGNED backup (no keychain reachable); restoring it will "
+                      "need --trust-unsigned and can never bring back security-relevant state")
             for s in m["skipped"]:
                 print(f"  skipped: {s}")
         elif a.cmd == "list":
@@ -555,12 +733,20 @@ def main(argv=None) -> int:
                 print(p)
         elif a.cmd == "verify":
             m = verify_backup(a.archive)
-            print(f"OK: {len(m['files'])} file(s) verified, app {m.get('app_version')}, "
-                  f"data v{m.get('data_version')}, created {m.get('created_utc')}")
+            sig = m["signature_status"]
+            print(f"Integrity: {len(m['files'])} file(s) match the manifest hashes "
+                  f"(app {m.get('app_version')}, data v{m.get('data_version')}, "
+                  f"created {m.get('created_utc')})")
+            print(f"Signature: {sig.upper() if sig == SIG_VALID else sig}"
+                  + ("" if sig == SIG_VALID else
+                     " - matching hashes alone do NOT prove the archive is yours or unmodified"))
+            return 0 if sig == SIG_VALID else 2
         elif a.cmd == "restore":
             rep = restore_backup(a.archive, root, force=a.force,
-                                 apply_preferences=a.apply_preferences)
-            print(f"Restored {len(rep['restored'])} file(s).")
+                                 apply_preferences=a.apply_preferences,
+                                 trust_unsigned=a.trust_unsigned,
+                                 include_security_state=a.include_security_state)
+            print(f"Restored {len(rep['restored'])} file(s) (signature: {rep['signature']}).")
             if rep["safety_backup"]:
                 print(f"Safety backup of the previous data: {rep['safety_backup']}")
             if rep["preferences_applied"]:

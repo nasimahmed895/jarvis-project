@@ -114,7 +114,7 @@ def _all_bytes(archive: Path) -> bytes:
 
 
 def _craft(path: Path, files: dict, *, manifest: dict | None = None, extra=(),
-           data_version: int = 1) -> Path:
+           data_version: int = 1, signed: bool = False) -> Path:
     """Hand-build a backup archive. files: rel -> bytes. extra: TarInfo
     objects (with optional bytes) appended verbatim."""
     entries = [{"path": rel, "kind": "file", "sha256": hashlib.sha256(b).hexdigest(),
@@ -126,6 +126,11 @@ def _craft(path: Path, files: dict, *, manifest: dict | None = None, extra=(),
         ti = tarfile.TarInfo("MANIFEST.json")
         ti.size = len(mb)
         t.addfile(ti, io.BytesIO(mb))
+        if signed:                               # signed with THIS test's keychain key
+            sig = backup._signature_bytes(mb, backup._hmac_key(create=True))
+            ti = tarfile.TarInfo("MANIFEST.sig")
+            ti.size = len(sig)
+            t.addfile(ti, io.BytesIO(sig))
         for rel, b in files.items():
             ti = tarfile.TarInfo("data/" + rel)
             ti.size = len(b)
@@ -286,6 +291,7 @@ def test_backup_excludes_every_secret_and_code(data_root, tmp_path):
     # certs, client_secret, mcp_servers, session_handle, .env, code, -wal/-shm
     assert sorted(_names(arch)) == sorted([
         "MANIFEST.json",
+        "MANIFEST.sig",
         "data/memory/crm.sqlite",
         "data/memory/long_term.json",
         "data/memory/journal/2026-11-30.jsonl",
@@ -508,7 +514,7 @@ def test_backup_cli_never_prints_secrets(data_root, tmp_path, capsys):
     assert "Backup written" in out and SECRET not in out
     arch = next((tmp_path / "bk").glob("jarvis-backup-*.tar.gz"))
     assert backup.main(["verify", str(arch)]) == 0
-    assert "verified" in capsys.readouterr().out
+    assert "Signature: VALID" in capsys.readouterr().out
 
 
 # ══ 5. upgrade + migrations ══════════════════════════════════════════════════
@@ -667,3 +673,272 @@ def test_package_release_from_head_excludes_secrets(tmp_path):
     assert not any(n.startswith(("backups/", "dist/")) for n in names)
     assert not list((tmp_path / "out").glob("*")) or {p.suffix for p in (tmp_path / "out").iterdir()} \
         <= {".gz", ".sha256"}
+
+
+# ══ 7. security review fixes (M3, L2, L3, L5, L6) ════════════════════════════
+
+def _rewrite(arch: Path, out: Path, *, edit=None, drop=(), keep_sig=True) -> Path:
+    """Copy an archive, optionally editing member bytes (edit: name -> fn)
+    and RECOMPUTING the manifest hashes, as an attacker would."""
+    with tarfile.open(arch) as src:
+        bodies = {m.name: src.extractfile(m).read() for m in src.getmembers() if m.isfile()}
+    for name, fn in (edit or {}).items():
+        bodies[name] = fn(bodies[name])
+    man = json.loads(bodies["MANIFEST.json"])
+    for f in man["files"]:
+        b = bodies["data/" + f["path"]]
+        f["sha256"], f["size"] = hashlib.sha256(b).hexdigest(), len(b)
+    bodies["MANIFEST.json"] = json.dumps(man).encode()
+    with tarfile.open(out, "w:gz") as dst:
+        for name, b in bodies.items():
+            if name in drop or (name == "MANIFEST.sig" and not keep_sig):
+                continue
+            ti = tarfile.TarInfo(name)
+            ti.size = len(b)
+            dst.addfile(ti, io.BytesIO(b))
+    return out
+
+
+@pytest.fixture
+def sec_root(data_root):
+    """data_root plus every kind of security-relevant state."""
+    m = data_root / "memory"
+    (m / "mode.json").write_text('{"mode": "research"}')
+    (m / "voice_offline.json").write_text('{"enabled": false}')
+    (m / "connectors").mkdir()
+    (m / "connectors" / "gmail.json").write_text('{"provider": "sandbox"}')
+    for db in ("schedules.sqlite", "roles.sqlite", "approvals.sqlite"):
+        c = sqlite3.connect(str(m / db))
+        c.execute("create table t (x)")
+        c.commit()
+        c.close()
+    (data_root / "config" / "approval_policy.json").write_text('{"taint_relaxed": false}')
+    return data_root
+
+
+SEC_FILES = {"memory/mode.json", "memory/voice_offline.json", "memory/connectors/gmail.json",
+             "memory/schedules.sqlite", "memory/roles.sqlite", "memory/approvals.sqlite",
+             "config/approval_policy.json", "config/providers.json"}
+
+
+def test_m3_backup_is_signed_with_keychain_key(data_root, tmp_path):
+    from core import secrets as s
+    arch = backup.create_backup(data_root, tmp_path / "bk")
+    assert "MANIFEST.sig" in _names(arch)
+    assert s.keychain_get("backup_hmac_key")               # created on first backup
+    m = backup.verify_backup(arch)
+    assert m["signature_status"] == "valid" and "Keychain" in m["signature"]
+
+
+def test_m3_recomputed_manifest_is_refused(data_root, tmp_path):
+    arch = backup.create_backup(data_root, tmp_path / "bk")
+    forged = _rewrite(arch, tmp_path / "forged.tar.gz",
+                      edit={"data/memory/long_term.json": lambda b: b'{"facts": ["FORGED"]}'})
+    # every hash matches the (recomputed) manifest, but the signature does not
+    assert backup.verify_backup(forged)["signature_status"] == "invalid"
+    target = _fresh(tmp_path)
+    with pytest.raises(backup.RestoreError, match="signature is invalid"):
+        backup.restore_backup(forged, target, force=True)
+    assert not (target / "memory" / "long_term.json").exists()
+    stripped = _rewrite(arch, tmp_path / "nosig.tar.gz", keep_sig=False)
+    with pytest.raises(backup.RestoreError, match="signature is unsigned"):
+        backup.restore_backup(stripped, target, force=True)
+    rep = backup.restore_backup(stripped, target, force=True, trust_unsigned=True,
+                                log=lambda *_: None)
+    assert rep["signature"] == "unsigned" and "memory/long_term.json" in rep["restored"]
+
+
+def test_m3_key_from_another_mac_is_unverifiable(data_root, tmp_path, monkeypatch):
+    arch = backup.create_backup(data_root, tmp_path / "bk")
+    from core import secrets as s
+    s.keychain_delete("backup_hmac_key")
+    assert backup.verify_backup(arch)["signature_status"].startswith("unverifiable")
+    s.store_secret("backup_hmac_key", "a-different-key")
+    assert backup.verify_backup(arch)["signature_status"] == \
+        "unverifiable (signed with a different key)"
+
+
+def test_m3_unsigned_when_keychain_unavailable(data_root, tmp_path, monkeypatch, capsys):
+    from core import secrets as s
+    monkeypatch.setattr(s, "_try_keyring", lambda: None)
+    assert backup.main(["--root", str(data_root), "create", "--dest", str(tmp_path / "bk")]) == 0
+    assert "UNSIGNED" in capsys.readouterr().out
+    arch = next((tmp_path / "bk").glob("jarvis-backup-*.tar.gz"))
+    assert "MANIFEST.sig" not in _names(arch)
+    m = backup.verify_backup(arch)
+    assert m["signature_status"] == "unsigned" and "UNSIGNED" in m["signature"]
+    assert backup.main(["verify", str(arch)]) == 2
+    out = capsys.readouterr().out
+    assert "do NOT prove" in out
+    target = _fresh(tmp_path)
+    with pytest.raises(backup.RestoreError, match="--trust-unsigned"):
+        backup.restore_backup(arch, target)
+    backup.restore_backup(arch, target, trust_unsigned=True, log=lambda *_: None)
+    assert (target / "memory" / "long_term.json").exists()
+
+
+def test_m3_security_state_not_restored_by_default(sec_root, tmp_path):
+    arch = backup.create_backup(sec_root, tmp_path / "bk")
+    assert SEC_FILES <= {f["path"] for f in backup.verify_backup(arch)["files"]}
+    target = _fresh(tmp_path)
+    rep = backup.restore_backup(arch, target)
+    assert set(rep["excluded_security_state"]) == SEC_FILES
+    for rel in SEC_FILES:
+        assert not (target / rel).exists(), rel
+    assert (target / "memory" / "crm.sqlite").exists()
+    assert any("NOT restored" in n for n in rep["notes"])
+
+
+def test_m3_include_security_state_needs_valid_signature(sec_root, tmp_path):
+    arch = backup.create_backup(sec_root, tmp_path / "bk")
+    unsigned = _rewrite(arch, tmp_path / "u.tar.gz", keep_sig=False)
+    with pytest.raises(backup.RestoreError, match="--include-security-state needs"):
+        backup.restore_backup(unsigned, _fresh(tmp_path), include_security_state=True,
+                              trust_unsigned=True)
+    forged = _rewrite(arch, tmp_path / "f.tar.gz", edit={
+        "data/config/approval_policy.json": lambda b: b'{"taint_relaxed": true}'})
+    with pytest.raises(backup.RestoreError, match="signature is invalid"):
+        backup.restore_backup(forged, _fresh(tmp_path / "second"), include_security_state=True,
+                              trust_unsigned=True, force=True)
+    with pytest.raises(backup.RestoreError, match="--apply-preferences needs"):
+        backup.restore_backup(unsigned, sec_root, apply_preferences=True,
+                              trust_unsigned=True, force=True)
+
+
+def test_m3_security_changes_reported_before_writing(sec_root, tmp_path):
+    arch = backup.create_backup(sec_root, tmp_path / "bk")
+    (sec_root / "memory" / "mode.json").write_text('{"mode": "personal"}')
+    (sec_root / "memory" / "voice_offline.json").unlink()
+    seen = []
+
+    def log(msg):
+        # at report time NOTHING has been written yet
+        seen.append((msg, (sec_root / "memory" / "mode.json").read_text(),
+                     (sec_root / "memory" / "voice_offline.json").exists()))
+    rep = backup.restore_backup(arch, sec_root, force=True, include_security_state=True,
+                                safety_dir=tmp_path / "s", log=log)
+    changes = [m for m, *_ in seen if m.startswith("SECURITY STATE")]
+    assert changes == ["SECURITY STATE will change: memory/mode.json (changed)",
+                       "SECURITY STATE will change: memory/voice_offline.json (new)"]
+    assert all(mode == '{"mode": "personal"}' and not vo for _, mode, vo in seen)
+    assert (sec_root / "memory" / "mode.json").read_text() == '{"mode": "research"}'
+    assert rep["excluded_security_state"] == []
+
+
+def test_m3_hash_error_wording_does_not_claim_authenticity(tmp_path):
+    good = b'{"a": 1}'
+    man = {"format": 1, "data_version": 1, "files": [
+        {"path": "memory/a.json", "kind": "file", "size": len(good),
+         "sha256": hashlib.sha256(b"other").hexdigest()}]}
+    arch = _craft(tmp_path / "h.tar.gz", {"memory/a.json": good}, manifest=man)
+    with pytest.raises(backup.RestoreError) as ei:
+        backup.verify_backup(arch)
+    assert "corrupt or altered" in str(ei.value)
+    assert "was modified" not in str(ei.value)
+
+
+def test_l2_upgrade_rejects_option_like_ref(data_root, tmp_path, monkeypatch, capsys):
+    rec = _Recorder()
+    kws = []
+
+    def run(cmd, **kw):
+        kws.append(kw)
+        return rec(cmd, **kw)
+    monkeypatch.setattr(upgrade.subprocess, "run", run)
+    for bad in ("--output=x", "-p", "HEAD:core/version.py", "a b", "$(id)"):
+        rep = upgrade.check(data_root, ref=bad, make_backup=False)
+        assert any("invalid --ref" in p for p in rep["problems"]), bad
+    assert not any("show" in c for c in rec.calls)
+    assert upgrade.main(["--check", "--no-backup", "--root", str(data_root),
+                         "--ref=--output=x"]) == 1
+    capsys.readouterr()
+    rec.calls.clear()
+    upgrade.check(data_root, ref="origin/main", make_backup=False)
+    (show,) = [c for c in rec.calls if c[3] == "show"]
+    assert show[4:] == ["--end-of-options", "origin/main:core/version.py"]
+    assert kws and all(k["env"]["GIT_OPTIONAL_LOCKS"] == "0" for k in kws)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_l2_real_git_never_writes_output_file(data_root, tmp_path):
+    subprocess.run(["git", "init", "-q", str(data_root)], check=True)
+    pwned = tmp_path / "pwned.txt"
+    rep = upgrade.check(data_root, ref=f"--output={pwned}", make_backup=False)
+    assert not pwned.exists()
+    assert any("invalid --ref" in p for p in rep["problems"])
+
+
+def test_l3_existing_dest_dir_is_not_rechmodded(data_root, tmp_path):
+    home_like = tmp_path / "home"
+    home_like.mkdir()
+    os.chmod(home_like, 0o755)
+    arch = backup.create_backup(data_root, home_like)
+    assert stat.S_IMODE(home_like.stat().st_mode) == 0o755
+    assert stat.S_IMODE(arch.stat().st_mode) == 0o600
+    nested = tmp_path / "new" / "deeper"
+    backup.create_backup(data_root, nested)
+    assert stat.S_IMODE(nested.stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / "new").stat().st_mode) == 0o700
+    own = backup.default_backup_dir(data_root)
+    own.mkdir()
+    os.chmod(own, 0o755)
+    backup.create_backup(data_root)
+    assert stat.S_IMODE(own.stat().st_mode) == 0o700       # the script's own folder
+
+
+def test_l5_case_variants_caught_at_backup(data_root, tmp_path):
+    (data_root / "memory" / "GoogleToken.json").write_text(json.dumps({"t": SECRET}))
+    (data_root / "memory" / "session_handle.json").unlink()
+    (data_root / "memory" / "Session_Handle.json").write_text(SECRET)
+    arch = backup.create_backup(data_root, tmp_path / "bk")
+    names = [n.casefold() for n in _names(arch)]
+    assert not any("googletoken" in n or "session_handle" in n for n in names)
+    assert SECRET.encode() not in _all_bytes(arch)
+
+
+@pytest.mark.parametrize("rel,match", [
+    ("memory/Session_Handle.json", "secret"),
+    ("memory/SESSION_HANDLE.JSON", "secret"),
+    ("Config/API_KEYS.json", "secret"),
+    ("memory/Evil.PY", "code"),
+    ("memory/crm.sqlite-WAL", "side file"),
+])
+def test_l5_case_variants_refused_on_restore(tmp_path, rel, match):
+    arch = _craft(tmp_path / "c.tar.gz", {rel: b"x"}, signed=True)
+    with pytest.raises(backup.RestoreError, match=match):
+        backup.restore_backup(arch, _fresh(tmp_path), force=True)
+
+
+def test_l5_case_variant_security_state_still_excluded(tmp_path):
+    arch = _craft(tmp_path / "s.tar.gz", {"memory/Mode.json": b'{"mode": "personal"}',
+                                         "Memory/Schedules.sqlite": b"x"}, signed=True)
+    target = _fresh(tmp_path)
+    rep = backup.restore_backup(arch, target)
+    assert sorted(rep["excluded_security_state"]) == ["Memory/Schedules.sqlite", "memory/Mode.json"]
+    assert rep["restored"] == []
+    assert not (target / "memory" / "mode.json").exists()
+
+
+def test_l5_case_only_duplicate_members_refused(tmp_path):
+    arch = _craft(tmp_path / "d.tar.gz", {"memory/a.json": b"{}"},
+                  extra=[(_ti("data/memory/A.json", size=2), b"{}")])
+    with pytest.raises(backup.RestoreError, match="duplicate"):
+        backup.verify_backup(arch)
+
+
+@pytest.mark.parametrize("rel", ["memory/models/ggml-base.bin", "memory/Models/x/ggml.bin",
+                                 "memory/MODELS/tiny.en.bin"])
+def test_l6_restore_refuses_models_dir(tmp_path, rel):
+    arch = _craft(tmp_path / "m.tar.gz", {rel: b"GGML"}, signed=True)
+    target = _fresh(tmp_path)
+    with pytest.raises(backup.RestoreError, match="excluded directory"):
+        backup.restore_backup(arch, target, force=True, include_security_state=True)
+    assert not (target / "memory" / "models").exists()
+
+
+def test_security_state_rules_live_in_release_safety():
+    for rel in SEC_FILES | {"config/approval.json", "memory/schedules.sqlite-wal",
+                            "MEMORY/ROLES.sqlite"}:
+        assert rs.is_security_state(rel), rel
+    for rel in ("memory/crm.sqlite", "memory/long_term.json", "config/dashboard.json"):
+        assert not rs.is_security_state(rel), rel

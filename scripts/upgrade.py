@@ -18,6 +18,7 @@ Exit code: 0 = ready, 1 = something needs attention first.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -35,6 +36,9 @@ from core import version as _v  # noqa: E402
 
 #: The ONLY git subcommands this script may run. Anything else raises.
 READ_ONLY_GIT = frozenset({"status", "rev-parse", "show", "describe", "log"})
+#: Same rule as scripts/package_release.py: a ref is a plain name, never an
+#: option (`--ref=--output=x` must not reach git as `--output=x`).
+_SAFE_REF = re.compile(r"^[A-Za-z0-9._/@^~-]{1,100}$")
 _VERSION_LINE = re.compile(r'^__version__ = "([^"\r\n]*)"', re.MULTILINE)
 
 
@@ -42,12 +46,22 @@ class GitWriteRefused(RuntimeError):
     pass
 
 
+def is_safe_ref(ref: str) -> bool:
+    return isinstance(ref, str) and bool(_SAFE_REF.match(ref)) and not ref.startswith("-")
+
+
+def _git_env() -> dict:
+    # GIT_OPTIONAL_LOCKS=0: `git status` must not refresh/rewrite .git/index.
+    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+
 def _git(root: Path, *args: str, runner=None) -> tuple[int, str]:
     if not args or args[0] not in READ_ONLY_GIT:
         raise GitWriteRefused(f"refusing to run non-read-only git command: git {' '.join(args[:1])}")
     run = runner or subprocess.run
     try:
-        cp = run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
+        cp = run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30,
+                 env=_git_env())
     except (OSError, subprocess.SubprocessError) as e:
         return 127, f"{type(e).__name__}"
     return cp.returncode, (cp.stdout or "").strip()
@@ -75,8 +89,13 @@ def check(root: Path | str | None = None, *, ref: str | None = None, target: str
         _, rep["branch"] = _git(root, "rev-parse", "--abbrev-ref", "HEAD", runner=runner)
         _, rep["commit"] = _git(root, "rev-parse", "--short", "HEAD", runner=runner)
 
+    if ref is not None and not is_safe_ref(ref):
+        rep["problems"].append("invalid --ref (letters, digits, . _ / @ ^ ~ - only; "
+                               "may not start with '-'); nothing was run with it")
+        ref = None
     if ref and rep["git"]:
-        rc, txt = _git(root, "show", f"{ref}:core/version.py", runner=runner)
+        # --end-of-options (git >= 2.24): nothing after it is parsed as an option.
+        rc, txt = _git(root, "show", "--end-of-options", f"{ref}:core/version.py", runner=runner)
         m = _VERSION_LINE.search(txt) if rc == 0 else None
         if m and _v.is_valid(m.group(1)):
             target = m.group(1)
@@ -142,7 +161,7 @@ def owner_steps(rep: dict) -> list[str]:
         "python3 scripts/validate_config.py",
         "python3 main.py                   # launch and check the HUD comes up",
         f"ROLLBACK: git checkout {commit} (or the old folder), then "
-        "python3 scripts/backup.py restore <backup> --force",
+        "python3 scripts/backup.py restore <the pre-upgrade backup> --force --include-security-state",
     ]
     return steps
 

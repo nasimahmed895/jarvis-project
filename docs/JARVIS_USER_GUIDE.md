@@ -150,18 +150,21 @@ and confirm the dialog. Resuming also removes `~/.jarvis_killswitch`.
     {"mode": "tts"}     spoken notice (default)
     {"mode": "full"}    also local speech recognition
 
-`full` needs whisper.cpp (`brew install whisper-cpp`) and a model file such as `ggml-base.en.bin` in `memory/models/`. Offline, JARVIS understands only "emergency stop", the time and status.
+`full` needs whisper.cpp (`brew install whisper-cpp`) and a model file such as `ggml-base.en.bin` in `memory/models/`. The offline recognizer is not yet connected to the microphone, so during an outage use the on-screen STOP ALL button or Ctrl+Shift+K to stop JARVIS.
 
 ## 7. Backup and restore
 
 Backups are stored in `backups/` inside the JARVIS folder. That folder is
-`0700`, each archive is `0600`, and `backups/` is in `.gitignore`.
+`0700`, each archive is `0600`, and `backups/` is in `.gitignore`. If you pass
+`--dest`, the folder is made `0700` only when the script creates it; an
+existing folder you name keeps its permissions. The archives inside it are
+always `0600`.
 
 ```bash
 python3 scripts/backup.py create              # backups/jarvis-backup-<UTC time>.tar.gz
 python3 scripts/backup.py create --dest /Volumes/USB/JarvisBackups
 python3 scripts/backup.py list
-python3 scripts/backup.py verify  backups/jarvis-backup-....tar.gz
+python3 scripts/backup.py verify  backups/jarvis-backup-....tar.gz   # exit 0 = signed and intact
 ```
 
 **What a backup contains:** every data file in `memory/`. SQLite databases
@@ -179,6 +182,7 @@ token, `config/.memory_key`, `config/certs/`, `config/whatsapp_web/`,
 client-secret and credentials files, `.env` files, the short-lived Gemini
 session handle, downloaded offline-voice models (`memory/models/`, which you
 can download again), or program code. Keychain entries stay in the Keychain.
+These rules ignore upper and lower case, like the macOS file system.
 
 > **Important:** `memory/long_term.json` is encrypted at rest with a key held
 > in the Keychain (or `config/.memory_key` when no keychain is available). A
@@ -186,8 +190,22 @@ can download again), or program code. Keychain entries stay in the Keychain.
 > also need that key, otherwise long-term memory cannot be decrypted (the
 > SQLite stores are unaffected).
 
-Each archive includes `MANIFEST.json` with the app version, the data version
-and a SHA-256 for every file.
+**Signatures.** Each archive includes `MANIFEST.json` with the app version,
+the data version and a SHA-256 for every file. Those hashes only detect
+corruption: anyone who edits an archive can recompute them. So each backup
+is also **signed**. `MANIFEST.sig` is an HMAC-SHA256 of the manifest, made
+with a random key stored in your macOS Keychain (service `jarvis-assistant`,
+account `api_key:backup_hmac_key`, created by your first backup). Only a
+valid signature shows that the archive is one of your own, unmodified
+backups. If no keychain is reachable, the backup is written **unsigned** and
+`create` prints a warning. `verify` prints the signature status:
+
+| Status | Meaning |
+|---|---|
+| `VALID` | signed with this Mac's key and unmodified |
+| `unsigned` | no signature |
+| `invalid` | edited after signing |
+| `unverifiable` | made on another Mac, or the key was deleted |
 
 **Restore** (quit JARVIS first):
 
@@ -195,16 +213,36 @@ and a SHA-256 for every file.
 python3 scripts/backup.py restore backups/jarvis-backup-....tar.gz
 python3 scripts/backup.py restore backups/jarvis-backup-....tar.gz --force
 python3 scripts/backup.py restore backups/jarvis-backup-....tar.gz --force --apply-preferences
+python3 scripts/backup.py restore <archive> --force --include-security-state   # signed backups only
+python3 scripts/backup.py restore <archive> --trust-unsigned                   # e.g. from another Mac
 ```
 
 Before anything is written, restore checks the following:
 
+- the signature. An unsigned, invalid or unverifiable archive is refused
+  unless you pass `--trust-unsigned`;
 - every file against the manifest hashes and sizes;
 - the archive contains no absolute paths, `..` components, links or special
   files, and no file missing from the manifest;
-- nothing would be written outside `memory/` and the allowed settings files,
-  and the archive contains no secrets or code;
+- no two entries differ only by upper or lower case;
+- nothing would be written outside `memory/` and the allowed settings files;
+- the archive contains no secrets or code, and nothing for `memory/models/`;
 - the backup's data version is not newer than the installed code.
+
+**Security-relevant state is not restored by default.** These files decide
+what JARVIS is *allowed* to do, so an old or edited copy could quietly weaken
+a safety boundary:
+
+- `config/approval*.json` and `config/providers.json`;
+- `memory/schedules*`, `memory/roles*`, `memory/mode.json`,
+  `memory/approvals*`, `memory/connectors*`, `memory/voice_offline.json`.
+
+A normal restore skips them and lists them in a note. To bring them back,
+pass `--include-security-state`. This works **only with a validly signed
+backup**: `--trust-unsigned` never unlocks it. Restore then prints every one
+of these files that would change (`new` or `changed`) **before** writing
+anything. The list is defined in `core/release_safety.py`
+(`SECURITY_STATE_GLOBS`).
 
 Restore also protects your current data:
 
@@ -212,7 +250,13 @@ Restore also protects your current data:
 - With `--force` it **first writes a `...-pre-restore.tar.gz` safety backup**
   of your current data. If that backup fails, nothing is overwritten.
 - `--apply-preferences` merges the saved preferences into
-  `config/api_keys.json` and leaves every key in it untouched.
+  `config/api_keys.json` and leaves every key in it untouched. It needs a
+  validly signed backup, because the preferences include which plugins are
+  enabled.
+
+Restoring on a **different Mac**: the signature cannot be checked there, so
+use `--trust-unsigned`. Your personal data comes back, but security-relevant
+state and preferences do not. Set those up again in the app.
 
 ## 8. Upgrading
 
@@ -250,9 +294,11 @@ run yourself:
 
 1. Quit JARVIS.
 2. `git checkout <the commit printed by --check>`, or switch back to the old folder.
-3. `python3 scripts/backup.py restore backups/<the pre-upgrade backup> --force`.
-   This brings back the data exactly as it was before the upgrade and makes a
-   safety backup of the current state first.
+3. `python3 scripts/backup.py restore backups/<the pre-upgrade backup> --force --include-security-state`.
+   This brings back the data exactly as it was before the upgrade, including
+   approval policy, mode and schedules. It works because the backup was
+   signed on this Mac. It also makes a safety backup of the current state
+   first, and prints the security-relevant files it will change.
 4. If you migrated keys and need the file copy back:
    `python3 scripts/migrate_keys_to_keychain.py --restore`.
 

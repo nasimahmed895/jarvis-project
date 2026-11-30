@@ -50,11 +50,40 @@ SECRET_PATH_GLOBS = (
 _CODE_SUFFIXES = (".py", ".pyc", ".pyo", ".pyd", ".so", ".dylib", ".pth")
 
 
+#: State that decides what JARVIS is ALLOWED to do (approval policy, provider
+#: routing, scheduled autonomy, roles, mode, approval records, connector and
+#: offline-voice settings). Restoring an old/edited copy could silently weaken
+#: a safety boundary, so scripts/backup.py never restores these by default.
+SECURITY_STATE_GLOBS = (
+    "config/approval*.json",
+    "config/providers.json",
+    "memory/schedules*",
+    "memory/roles*",
+    "memory/mode.json",
+    "memory/approvals*",
+    "memory/connectors*",
+    "memory/voice_offline.json",
+)
+
+
 def _norm(rel: str) -> str:
+    """POSIX separators, no leading './', CASEFOLDED: the macOS default file
+    system (APFS) is case-insensitive, so memory/Session_Handle.json IS
+    memory/session_handle.json and every rule must match it."""
     s = str(rel).replace("\\", "/")
     while s.startswith("./"):
         s = s[2:]
-    return s
+    return s.casefold()
+
+
+def norm_path(rel: str) -> str:
+    return _norm(rel)
+
+
+def is_security_state(rel: str) -> bool:
+    """True for files whose restore could change what JARVIS may do."""
+    p = _norm(rel)
+    return any(fnmatch.fnmatchcase(p, g) for g in SECURITY_STATE_GLOBS)
 
 
 def is_secret_name(name: str) -> bool:

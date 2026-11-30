@@ -57,7 +57,11 @@ Definitions:
 | Mode selector (P4-03) | ✅ | ✅ | — | — | ✗ | Live reconnect pending |
 | Business Manager: objectives, overdue, digest, reports (P4-04/06) | ✅ | ✅ | — | — | ✗ | `test_business_manager.py` |
 | Goal trees / sub-agents (P4-05) | ✅ | ✅ (FakeRunner) | — | — | ✗ | `test_goal_tree.py`; start/cancel races verified by script only |
-| Connectors, Android, offline voice | ✗ | ✗ | ✗ | ✗ | ✗ | Phase 5 |
+| Gmail / Google Calendar connectors (P5-01/02) | ✅ | ✅ (recorded API responses, sandbox) | — | — | ✗ | `test_connectors.py`, `test_phase5_security_review.py`; **no real account used** |
+| Mobile approval (P5-03) | design only | ✅ (HUD-only invariant) | — | — | ✗ | **BLOCKED** by policy until owner authorization + review |
+| Android companion (P5-04) | ✅ | ✅ (46 Flutter tests, mocked HTTP) | — | debug APK builds | ✗ | not run on a device or a real server |
+| Offline voice fallback (P5-05) | ✅ (notice); recognizer not wired | ✅ | — | TTS measured in a sandboxed session | ✗ | STT needs an owner-installed model |
+| Release tooling (P5-06) | ✅ | ✅ | — | scratch-install smoke runs | ✗ | never run on the owner's real data |
 
 ## Pending real-Mac validation (final stage)
 
@@ -126,6 +130,20 @@ Each item lists the procedure source. Nothing here is complete.
 | V4-05 | Deadline digest arrives once on the HUD and the phone | Mac, phone |
 | V4-06 | Emergency stop during a running tree: nothing new starts | Mac |
 
+### Added by Phase 5
+| ID | Check | Needs |
+|---|---|---|
+| V5-01 | Connect Google with read scopes; list/read real mail; token only in the Keychain | owner Google account |
+| V5-02 | Draft + HUD-approved send to self; editing the draft in Gmail before accepting makes the send refuse | owner account |
+| V5-03 | Calendar list, free_slots, create/update on a test calendar; an attendee gets no email (and check what the guest's calendar shows) | owner account |
+| V5-04 | `connect_google.py --revoke` removes access at Google | owner account |
+| V5-05 | Companion APK on the phone over TLS: login, task progress, command, emergency stop shows on the HUD | phone |
+| V5-06 | Companion "revoke all devices" logs the phone out | phone |
+| V5-07 | Wi-Fi off mid-session: one spoken offline notice; Wi-Fi on: "Cloud voice is back" | Mac |
+| V5-08 | `scripts/bench_offline_voice.py` in a normal login session (TTS RTF / RSS) | Mac |
+| V5-09 | If a whisper.cpp model is installed: STT RTF, RSS, WER | owner decision (disk) |
+| V5-10 | `validate_config.py`, `backup.py create/verify`, restore into a scratch copy, `upgrade.py --check` on the real install | Mac |
+
 | **ACTION** | **Rotate the Gemini API key** (a real key was printed in test output during Phase 3; see the Phase 3 security audit) | owner |
 
 ## Change log
@@ -134,3 +152,4 @@ Each item lists the procedure source. Nothing here is complete.
 - 2026-11-30: Phase 2 rows and V2 checks (`dev/phase-2`).
 - 2026-11-30: Phase 3 rows and V3 checks (`dev/phase-3`).
 - 2026-11-30: Phase 4 rows and V4 checks (`dev/phase-4`).
+- 2026-11-30: Phase 5 rows and V5 checks (`dev/phase-5`).
