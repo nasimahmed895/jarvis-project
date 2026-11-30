@@ -2970,7 +2970,10 @@ class JarvisLive:
                     try:  # goal delegation: verified outcomes (core/goal_runner.py)
                         import threading as _gr_threading
                         from core import goal_runner
-                        _gr = goal_runner.configure(declarations_provider=self._all_declarations, notify=self.ui.write_log, router_provider=None)
+                        from core import gemini as _gr_gem
+                        from core.providers import runtime as _gr_prov
+                        _gr_prov.configure(env=_gr_prov.app_env(_gr_gem.api_key))
+                        _gr = goal_runner.configure(declarations_provider=self._all_declarations, notify=self.ui.write_log, router_provider=_gr_prov.get_router, executor_provider_fn=_gr_prov.executor_provider)
                         self._worker.add_terminal_listener(_gr.on_task_terminal)
                         _gr_threading.Thread(target=_gr.reconcile, daemon=True, name="goal-reconcile").start()
                     except Exception as _gr_err:
