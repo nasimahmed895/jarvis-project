@@ -141,7 +141,10 @@ def payment(
         if not intent:
             return f"payment confirm: intent {iid} not found."
         if intent["status"] != "prepared":
-            return f"Confirmed — {_fmt_intent(intent)}"   # no state regression
+            if intent["status"] in ("confirmed", "succeeded"):
+                return f"Confirmed — {_fmt_intent(intent)}"   # no state regression
+            return (f"payment confirm: intent #{iid} is {intent['status']}, "
+                    f"not confirmable — {_fmt_intent(intent)}")
         snapshot = {k: intent.get(k) for k in
                     ("amount", "currency", "payee", "description", "provider")}
         expected = dict(

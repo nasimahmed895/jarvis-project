@@ -99,7 +99,11 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # secrets and data stores (finance / CRM / payments / tasks / approvals are
 # sqlite files whose destructive verbs are gated elsewhere - overwriting or
 # trashing the file here would sidestep those gates) and credential folders.
-_PROTECTED_DIRS_PROJECT = ("config",)
+# The code that ENFORCES the gates (core/, actions/, plugins/ are auto-loaded at
+# launch), the stores (memory/), secrets (config/) and the entry points. Letting
+# the model rewrite these would let it remove the gates themselves.
+_PROTECTED_DIRS_PROJECT = ("config", "core", "actions", "plugins", "memory", "dashboard", "market")
+_PROTECTED_ROOT_SUFFIXES = (".py", ".sh", ".bat", ".cmd", ".command")
 _PROTECTED_SUFFIXES = (".sqlite", ".sqlite-wal", ".sqlite-shm", ".db", ".db-wal", ".db-shm")
 _PROTECTED_NAMES = {".memory_key", "api_keys.json"}
 _PROTECTED_HOME_DIRS = (".ssh", ".aws", ".gnupg", ".config/gcloud", "Library/Keychains")
@@ -114,6 +118,9 @@ def _is_protected_path(resolved: Path) -> bool:
             root = (_PROJECT_ROOT / d).resolve()
             if resolved == root or resolved.is_relative_to(root):
                 return True
+        proj = _PROJECT_ROOT.resolve()
+        if resolved.parent == proj and name.endswith(_PROTECTED_ROOT_SUFFIXES):
+            return True      # main.py, setup.py, ... at the project root
         home = Path.home().resolve()
         for d in _PROTECTED_HOME_DIRS:
             root = (home / d).resolve()
@@ -122,6 +129,17 @@ def _is_protected_path(resolved: Path) -> bool:
     except Exception:
         return True          # cannot tell -> treat as protected
     return False
+
+
+def _contains_protected(target: Path) -> bool:
+    """True when `target` is the project (or any directory holding it): deleting,
+    moving or renaming that would take the protected stores/code with it."""
+    try:
+        proj = _PROJECT_ROOT.resolve()
+        resolved = target.resolve()
+        return proj == resolved or proj.is_relative_to(resolved)
+    except Exception:
+        return True
 
 
 def _is_safe_path(target: Path) -> bool:
@@ -303,7 +321,7 @@ def delete_file(path: str, name: str = "") -> str:
     try:
         base   = _resolve_path(path)
         target = (base / name) if name else base
-        if not _is_safe_path(target):
+        if not _is_safe_path(target) or _contains_protected(target):
             return f"Access denied: {target}"
         if not target.exists():
             return f"Not found: {target.name}"
@@ -339,7 +357,7 @@ def move_file(path: str, name: str = "", destination: str = "") -> str:
             return f"Source not found: {src.name}"
         if dst is None:
             return "No destination specified."
-        if not _is_safe_path(src):
+        if not _is_safe_path(src) or _contains_protected(src):
             return f"Access denied (source): {src}"
         if not _is_safe_path(dst):
             return f"Access denied (destination): {dst}"
@@ -405,7 +423,7 @@ def rename_file(path: str, name: str = "", new_name: str = "") -> str:
     try:
         base     = _resolve_path(path)
         target   = (base / name) if name else base
-        if not _is_safe_path(target):
+        if not _is_safe_path(target) or _contains_protected(target):
             return f"Access denied: {target}"
         if not target.exists():
             return f"Not found: {target.name}"

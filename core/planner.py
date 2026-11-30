@@ -279,6 +279,9 @@ def commit_replan(task_id: int, new_steps: list[dict]) -> list[int]:
       the new plan) are rewritten to SQLite row ids.
     - Leaves done/failed/running/cancelled steps alone — they are history.
     Returns the list of new row ids in input order."""
+    t = _tasks.get_task(task_id)
+    if t and t["status"] == "cancelled":
+        return []           # the owner cancelled while the replanner was thinking
     _tasks.cancel_pending_steps(task_id)
     start_idx = _tasks.next_step_idx(task_id)
     id_map: dict[int, int] = {}

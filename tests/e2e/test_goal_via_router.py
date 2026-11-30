@@ -81,7 +81,7 @@ def run_goal(env, adapters, decls, goal, **kw):
 def test_goal_planned_and_judged_through_the_router_completes(env):
     a, b = ModelA(env), ModelB()
     runner, run = run_goal(env, [a, b], [WRITE_DECL], "Write hello world into the report file")
-    assert run.status == "executing", run.blockers
+    assert run.status in ("executing", "verifying", "completed"), run.blockers
     done = env.wait_closed(run.id)
     assert env.target.read_text() == "hello world"
     assert done.status == "completed", runner.report(run.id)

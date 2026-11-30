@@ -1,4 +1,6 @@
 import subprocess
+
+from core import approval as _approval
 import sys
 import json
 import re
@@ -597,14 +599,21 @@ def dev_agent(
     if not description:
         return "Please describe the project you want me to build, sir."
 
-    return _build_project(
-        description  = description,
-        language     = language,
-        project_name = project_name,
-        timeout      = timeout,
-        speak        = speak,
-        player       = player,
-    )
+    def _go() -> str:
+        return _build_project(
+            description  = description,
+            language     = language,
+            project_name = project_name,
+            timeout      = timeout,
+            speak        = speak,
+            player       = player,
+        )
+    # Writes, installs dependencies and RUNS generated code: LVL3 like shell.
+    return _approval.require(
+        "dev_agent", dict(p),
+        title="Build and run a project",
+        detail=f"{project_name or '(unnamed)'}: {description[:180]}",
+        run=_go)
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────

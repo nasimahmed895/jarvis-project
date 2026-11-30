@@ -224,7 +224,7 @@ def test_interactive_trust_still_skips_first_touch_browser_consent(cfg, bound, m
     granted = []
     monkeypatch.setattr(bc._registry, "grant", lambda n: granted.append(n))
     assert bc._gate_permission("chrome", "get_text", {"action": "get_text"}) is None
-    assert granted == ["chrome"]
+    assert granted == [], "trust must not leave a lasting consent grant behind"
     assert not bound
 
 

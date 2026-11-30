@@ -65,6 +65,7 @@ class _Pending:
     approval_id: Optional[int] = None
     args_hash:   str = ""
     queue:       object = None   # the queue that owns approval_id
+    step_id:     Optional[int] = None   # worker step that raised it (re-applied when run() executes)
 
 
 _pending: Optional[_Pending] = None
@@ -139,6 +140,20 @@ def step_scope(step_id: Optional[int]):
         _step_ctx.reset(tok)
 
 
+def _step_cancelled(step_id: int) -> bool:
+    try:
+        from core import tasks as _t
+        s = _t.get_step(step_id)
+        if s is None:
+            return False
+        if s["status"] == "cancelled":
+            return True
+        t = _t.get_task(s["task_id"])
+        return bool(t and t["status"] == "cancelled")
+    except Exception:
+        return False
+
+
 def in_autonomous_step() -> bool:
     """True while code runs on behalf of a worker step (a delegated goal or a
     planned task) rather than directly in the owner's live conversation.
@@ -188,8 +203,15 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
         return (f"I cannot confirm '{title}' right now because the interface is "
                 f"not available, so I have not done it.")
 
+    step_id = _step_ctx.get()
+    if step_id is not None and _step_cancelled(step_id):
+        # A tool thread that outlived its cancellation must not raise a fresh
+        # approval for a task the owner already stopped.
+        return (f"Not done: the task this belongs to was cancelled, so '{title}' "
+                f"was not requested.")
+
     p = _Pending(key=key, title=title, detail=detail, run=run,
-                 at=time.monotonic())
+                 at=time.monotonic(), step_id=step_id)
     q = _q()
     if q is not None:
         try:
@@ -310,7 +332,11 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
 
     def _worker():
         try:
-            result = p.run() or "Done."
+            # Re-apply the originating step: whatever run() raises next (e.g. a
+            # second approval) stays linked to that step - revocable on cancel
+            # and still treated as unattended.
+            with step_scope(p.step_id):
+                result = p.run() or "Done."
             _log(f"SYS: Confirmed — {p.title}. {result}")
             _emit(p, "done", approved=True, result=str(result))
         except Exception as e:
@@ -365,11 +391,10 @@ def _on_task_cancelled(task_id: int, step_ids) -> None:
     aids = []
     for sid in step_ids or ():
         try:
-            row = q.for_step(sid)
+            rows = q.all_for_step(sid)
         except Exception:
-            row = None
-        if row is not None:
-            aids.append(row["id"])
+            rows = []
+        aids.extend(r["id"] for r in rows)
     revoke_approvals(aids, reason=f"task #{task_id} cancelled")
 
 

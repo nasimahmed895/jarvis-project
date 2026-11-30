@@ -1,4 +1,6 @@
 import subprocess
+
+from core import approval as _approval
 import sys
 import json
 import re
@@ -555,6 +557,22 @@ def code_helper(
     if action == "auto":
         action = _detect_intent(description, file_path, code)
         print(f"[Code] 🤖 Auto-detected: {action}")
+
+    # Anything that EXECUTES code needs the owner's HUD confirmation (LVL3,
+    # fail closed headless) - otherwise write-then-run would be a way around the
+    # shell / python_exec gates.
+    if action in ("run", "build", "screen_debug"):
+        def _go(a=action) -> str:
+            if a == "run":
+                return _run_action(file_path, args, timeout, player)
+            if a == "build":
+                return _build(description, language, output_path, args, timeout, speak, player)
+            return _screen_debug_action(description, file_path, player, speak)
+        return _approval.require(
+            "code_helper", {**p, "action": action},
+            title=f"Run code ({action})",
+            detail=(file_path or output_path or description or "code")[:200],
+            run=_go)
 
     if action == "write":
         return _write_action(description, language, output_path, player)

@@ -325,10 +325,10 @@ def set_task_status(task_id: int, status: str, result: str | None = None) -> Non
     if status == "cancelled":
         # One cancellation path: steps, approvals, in-flight work and goals
         # are all handled by cancel_task().
-        cancel_task(task_id)
-        if result is not None:
+        if cancel_task(task_id) and result is not None:
             with _DB_LOCK:
-                _DB.execute("UPDATE tasks SET result=? WHERE id=?", (result, task_id))
+                _DB.execute("UPDATE tasks SET result=? WHERE id=? AND status='cancelled'",
+                            (result, task_id))
                 _DB.commit()
         return
     with _DB_LOCK:

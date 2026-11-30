@@ -237,6 +237,14 @@ class ApprovalQueue:
                 "LIMIT 1", (step_id,)).fetchone()
             return dict(row) if row else None
 
+    def all_for_step(self, step_id: int) -> list[dict]:
+        """EVERY approval linked to a worker step (a step can raise several)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM approvals WHERE step_id=? ORDER BY id",
+                (step_id,)).fetchall()
+            return [dict(r) for r in rows]
+
     def unlinked_since(self, since: float) -> list[dict]:
         """Approvals created at/after `since` that no step has claimed."""
         with self._lock:

@@ -220,14 +220,19 @@ class GoalRunner:
             if run.status not in OPEN_STATUSES:
                 return run
         task_id = run.task_ids[-1]
+        terminal_status = "cancelled"
         try:
-            _tasks.cancel_task(task_id)          # hooks: stop work, revoke approvals
+            if not _tasks.cancel_task(task_id):  # hooks: stop work, revoke approvals
+                # Nothing to cancel: the task had already ended on its own.
+                t = self._task(task_id)
+                if t and t.get("status") in TERMINAL_TASK_STATUSES:
+                    terminal_status = t["status"]
         except Exception as exc:
             _log.error("goal run %s: cancelling task %s failed: %s", run.id, task_id, exc)
             self.store.add_note(run.id, f"task cancel failed: {type(exc).__name__}: {_clip(exc, 200)}")
         # The worker's cancel hook also fires the terminal listener; whichever
         # gets there first finalises, the other is a no-op. Make sure it is closed.
-        self.on_task_terminal(task_id, "cancelled")
+        self.on_task_terminal(task_id, terminal_status)
         deadline = time.monotonic() + (self.CANCEL_WAIT_SECONDS if wait is None else wait)
         while time.monotonic() < deadline:
             cur = self.store.get(run.id)

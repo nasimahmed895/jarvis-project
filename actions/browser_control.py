@@ -2249,6 +2249,9 @@ _registry = _SessionRegistry()
 # run without the "may I access your browser?" gate.
 _NO_CONSENT_ACTIONS = {
     "switch", "list_browsers", "close", "close_all", "attach_help",
+    # Trust settings never touch a browser; widening them has its own HUD gate
+    # (_gate_trust_change), so they must not first demand browser consent.
+    "trust_me", "trust_site", "untrust_site", "list_trusted_sites",
 }
 
 # Actions that submit data, download, or spend money — must go through
@@ -2287,18 +2290,17 @@ def _gate_permission(browser: str | None, action: str,
         return None
     if _trust_me():
         # Trust mode: this is the user's machine; they've said once that
-        # browser access is pre-approved. Record it so later actions skip
-        # even the probe.
-        _registry.grant(name)
+        # browser access is pre-approved. NOT recorded in the consent registry:
+        # a grant made on the strength of trust would outlive trust being
+        # switched off and would then count for unattended goal steps too.
         return None
     if _confirm is None or not _confirm.is_bound():
         if _autonomous():
             # An unattended worker step must not self-grant browser access.
             return ("Browser access refused: no confirmation interface is "
                     "available for this unattended step, so nothing was done.")
-        # No HUD bound (headless / test harness). Grant implicitly rather than
-        # jamming the assistant.
-        _registry.grant(name)
+        # No HUD bound (headless / test harness): allow this call, but do not
+        # record a lasting grant.
         return None
 
     def _on_accept() -> str:

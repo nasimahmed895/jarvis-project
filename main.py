@@ -1658,8 +1658,11 @@ class JarvisLive:
                     if not tid:
                         result = "Provide 'id' for cancel."
                     else:
-                        agent_tasks.cancel_task(tid)
-                        result = f"Task #{tid} cancelled."
+                        if agent_tasks.cancel_task(tid):
+                            result = f"Task #{tid} cancelled."
+                        else:
+                            result = (f"Task #{tid} was not cancelled: it does not exist "
+                                      f"or has already finished.")
                 elif sub == "result":
                     tid = int(args.get("id", 0))
                     if not tid:

@@ -276,6 +276,9 @@ class TaskWorker:
             if step["id"] in self._inflight:
                 continue
             _tasks.set_step_status(step["id"], "running")
+            fresh = _tasks.get_step(step["id"])
+            if fresh is None or fresh["status"] != "running":
+                continue    # cancelled between ready_steps() and now: never dispatch it
             # First running step promotes its parent task.
             parent = _tasks.get_task(step["task_id"])
             if parent and parent["status"] == "planned":
@@ -397,17 +400,11 @@ class TaskWorker:
         not at the next restart."""
         mine = [sid for sid, tid in list(self._inflight_task.items())
                 if tid == task_id]
-        # Approvals raised mid-dispatch that are not yet bound to a step.
-        for sid in mine:
-            try:
-                step = _tasks.get_step(sid)
-                at = self._dispatch_at.get(sid)
-                if step is not None and at is not None:
-                    aid = self._link_approval(step, at)
-                    if aid is not None:
-                        _confirm.revoke_approvals([aid], reason=f"task #{task_id} cancelled")
-            except Exception as e:
-                print(f"[Worker] cancel: approval revoke failed: {e}")
+        # Approvals are linked to their step when raised (confirm.step_scope,
+        # propagated into tool threads by run_in_thread) and revoked by
+        # confirm's own cancel hook. This hook deliberately does NOT guess at
+        # "unlinked" approvals: that could withdraw an unrelated one the owner
+        # raised in conversation.
         for sid in step_ids or []:
             self._await_deadline.pop(sid, None)
         _journal.write("task_cancelled", task_id=task_id, steps=list(step_ids or []))
@@ -443,6 +440,9 @@ class TaskWorker:
     def _park_awaiting(self, step: dict, result: str,
                        dispatched_at: float) -> None:
         sid = step["id"]
+        cur = _tasks.get_step(sid)
+        if cur is not None and cur["status"] == "cancelled":
+            return      # cancelled while the tool ran: nothing to wait for
         _tasks.set_step_status(sid, "awaiting_user",
                                result=str(result)[:4000])
         self._await_deadline[sid] = time.monotonic() + _AWAIT_FALLBACK_SECONDS
@@ -751,10 +751,13 @@ class TaskWorker:
         elif "cancelled" in statuses:
             # Some steps ran, the rest were cancelled: the task did NOT finish.
             # (It used to be reported "done" whenever any step had succeeded.)
-            _tasks.set_task_status(task_id, "cancelled")
-            t = _tasks.get_task(task_id)
-            if t:
-                self._enqueue_terminal(task_id, "cancelled", t["goal"])
+            # cancel_task()'s hook (registered while run() is active) announces
+            # it; only announce here when no hook was listening.
+            changed = _tasks.cancel_task(task_id)
+            if changed and self._loop is None:
+                t = _tasks.get_task(task_id)
+                if t:
+                    self._enqueue_terminal(task_id, "cancelled", t["goal"])
         else:
             _tasks.set_task_status(task_id, "done")
             t = _tasks.get_task(task_id)

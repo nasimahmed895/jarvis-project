@@ -67,6 +67,7 @@ _LVL3_IRREVERSIBLE = frozenset({
     "file_dedupe.apply",
     "browser_control.start_debug",      # quits the user's running browser
     "shell",                             # arbitrary command execution
+    "dev_agent",                         # writes, installs and RUNS a whole project
     "python_exec",                       # arbitrary code execution
     "send_message",                      # outbound SMS / IM
     "email_manager.send",
@@ -108,6 +109,12 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
     # Payments: only `confirm` moves a payment intent toward money leaving, so
     # it is the LVL3 step; but an unknown / missing action stays LVL3 (see
     # _VERB_DEFAULT) because this tool must never fail open.
+    # code_helper executes code (run / build / screen_debug) - same risk class as
+    # shell / python_exec, so those verbs are LVL3; writing / explaining are not.
+    "code_helper": {
+        1: frozenset({"explain"}),
+        3: frozenset({"run", "build", "screen_debug"}),
+    },
     "payment": {
         1: frozenset({"verify", "verify_recipient", "list", "history"}),
         2: frozenset({"prepare", "cancel"}),
