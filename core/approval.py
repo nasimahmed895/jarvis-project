@@ -113,6 +113,12 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
     "business": {1: frozenset({"status", "report", "overdue", "objectives", "finance",
                                "projects", "followups"})},
     "mode": {1: frozenset({"get", "list"}), 3: frozenset({"set"})},
+    # Phase 5 connectors: reading is LVL1 (output is untrusted, see core/taint);
+    # a draft sends nothing (LVL2); sending and real calendar writes are LVL3.
+    "gmail": {1: frozenset({"status", "list", "search", "read"}), 2: frozenset({"draft"}),
+              3: frozenset({"send"})},
+    "google_calendar": {1: frozenset({"status", "list", "free_slots"}),
+                        3: frozenset({"create", "update"})},
     "schedule": {
         1: frozenset({"list", "history"}),
     },
@@ -147,7 +153,8 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
 }
 
 # Level for an unknown or missing action of a verb-dispatcher; LVL2 unless listed.
-_VERB_DEFAULT: dict[str, int] = {"payment": 3, "game_updater": 3, "role": 3, "mode": 3}
+_VERB_DEFAULT: dict[str, int] = {"payment": 3, "game_updater": 3, "role": 3, "mode": 3,
+                                 "gmail": 3, "google_calendar": 3}
 
 # Business categories declared by a caller (see classify_declared).
 _DECLARED_LVL3 = frozenset({

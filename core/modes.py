@@ -46,6 +46,7 @@ MODES = {m.id: m for m in [
     Mode("business", "Business assistant: records, projects, reports, research, communication",
          frozenset({"business", "project", "todo", "commitments", "crm", "finance", "invoice",
                     "report_gen", "pdf_generate", "calendar_manager", "email_manager",
+                    "gmail", "google_calendar",
                     "send_message", "contacts_manager", "meeting_prep", "web_search", "research",
                     "grounded", "market_research", "file_processor", "reminder", "schedule",
                     "productivity_report", "customer_support", "forecast", "decide"})),

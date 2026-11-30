@@ -78,6 +78,8 @@ SELF_GATED = frozenset({
     "credential.login",                  # approval.gate -> confirm at LVL3 (fails closed)
     "role.create", "role.delete",        # actions/role.py approval.require
     "mode.set",                          # actions/mode.py approval.require
+    "gmail.send",                        # actions/gmail.py approval.require (draft-bound)
+    "google_calendar.create", "google_calendar.update",  # actions/google_calendar.py
 })
 
 _ROOT = Path(__file__).resolve().parent.parent

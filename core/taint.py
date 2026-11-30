@@ -45,13 +45,15 @@ UNTRUSTED_SOURCES = {
     "jobs": None, "real_estate": None, "customer_support": None, "morning_briefing": None,
     "flight_finder": None, "meeting_prep": None, "wait_for": None, "travel": None,
     "calendar_manager": frozenset({"list", "get", "search", "today", "upcoming", "find"}),
+    "gmail": frozenset({"list", "search", "read"}),            # Phase 5 connectors
+    "google_calendar": frozenset({"list"}),
     "computer_control": frozenset({"paste", "screen_find", "copy"}),
     "code_helper": frozenset({"screen_debug", "explain"}),
 }
 
 # Handler default when `action` is missing (classification must follow the
 # handler, not the absent key).
-DEFAULT_ACTIONS = {"email_manager": "list"}
+DEFAULT_ACTIONS = {"email_manager": "list", "gmail": "list", "google_calendar": "list"}
 
 # Keys (tool or tool.action, as built by core.approval) that send something
 # out or change state, and therefore need the owner while tainted.
@@ -65,6 +67,7 @@ OUTBOUND_OR_WRITE = frozenset({
     "file_controller.rename", "file_controller.copy", "file_controller.move_to_trash",
     "computer_control", "desktop_control", "computer_settings", "download",
     "calendar_manager.create", "calendar_manager.update", "calendar_manager.delete",
+    "gmail.draft", "gmail.send", "google_calendar.create", "google_calendar.update",
     "crm.add_contact", "crm.update_contact", "crm.log", "crm.add_follow_up",
     "finance.add_expense", "finance.add_invoice", "finance.add_bill",
     "payment.prepare", "schedule.add", "code_helper.write", "code_helper.edit",

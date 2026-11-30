@@ -347,6 +347,8 @@ _MODULE_OF = {
     "browser_control.start_debug": "browser_control", "jobs.apply": "jobs",
     "education.enroll": "education", "credential.login": "credential",
     "role.create": "role", "role.delete": "role", "mode.set": "mode",
+    "gmail.send": "gmail", "google_calendar.create": "google_calendar",
+    "google_calendar.update": "google_calendar",
 }
 
 

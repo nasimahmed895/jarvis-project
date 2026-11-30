@@ -77,3 +77,7 @@ config/.*.tmp
 
 # Phase 4: runtime mode selection
 memory/mode.json
+
+# Phase 5 connectors: provider choice and local sandbox data (tokens live in the Keychain)
+memory/connectors.json
+memory/connectors/

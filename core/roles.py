@@ -98,7 +98,8 @@ BUILTIN: dict[str, Role] = {r.id: r for r in [
         "file_processor", "report_gen"}, max_level=2),
     _r("project_manager", "Project Manager",
        "Plan and track projects, milestones and tasks; flag overdue items.",
-       {"project", "todo", "commitments", "calendar_manager.list", "report_gen"}),
+       {"project", "todo", "commitments", "calendar_manager.list",
+        "google_calendar.list", "google_calendar.free_slots", "report_gen"}),
     _r("finance_analyst", "Finance Analyst",
        "Summarise recorded expenses, invoices, bills and budgets; label estimates; "
        "never pays, deletes or edits thresholds.",
@@ -108,7 +109,8 @@ BUILTIN: dict[str, Role] = {r.id: r for r in [
     _r("operations_assistant", "Operations Assistant",
        "Keep routine operations moving: todos, reminders, follow-ups, simple records.",
        {"todo", "reminder", "commitments", "crm.add_follow_up", "crm.due_follow_ups",
-        "crm.log", "calendar_manager.list"}),
+        "crm.log", "calendar_manager.list", "google_calendar.list",
+        "google_calendar.free_slots"}),
     _r("marketing_analyst", "Marketing Analyst",
        "Analyse market and audience information from public sources; drafts only, "
        "never publishes.",
