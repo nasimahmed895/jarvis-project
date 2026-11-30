@@ -3,7 +3,7 @@
 The single record of what is **Implemented**, **Automated-tested**, **Integration-tested** and **Real-world-verified**. It is updated at every phase checkpoint. Real-world verification happens only in the final stage (see `JARVIS_MASTER_ROADMAP_P1_P5.md`).
 
 Values: ✅ yes, with evidence · ◐ partial (see note) · ✗ no · — not applicable
-Last update: 2026-11-30, end of Phase 0 (`dev/phase-0` @ `8d9d8ce`). Suite: 1562 passed / 13 skipped / 0 failed.
+Last update: 2026-11-30, end of Phase 1 (`dev/phase-1` @ `d45b4ae`). Suite: 1709 passed / 13 skipped / 0 failed.
 
 Definitions:
 - **Integration-tested** means real modules and real sqlite stores, with only the LLM, OS input and external services faked.
@@ -32,6 +32,17 @@ Definitions:
 | Agent worker tasks | ✅ | ✅ | ✅ | — | ✗ | |
 | Browser automation | ✅ (pre-existing) | ◐ | ◐ | ✗ | ✗ | gating tested; real browser not tested |
 | Desktop / computer control | ✅ (pre-existing) | ◐ | ✗ | ✗ | ✗ | Phase 2 P2.3/P2.4 |
+| Typed refusals → step failed / goal BLOCKED (P1.1) | ✅ | ✅ | ✅ | — | ✗ | `test_refusal_propagation.py`, `tests/e2e/test_goal_refusal.py`; security reviewed |
+| Model content refusal never falls back (P1.1) | ✅ | ✅ | — | — | ✗ | adapters + router tests; live safety refusal not observed |
+| Scheduler runs delegated goals (P1.2) | ✅ | ✅ | ✅ | — | ✗ | `tests/e2e/test_scheduled_goal.py` |
+| Approvals re-asked after restart (P1.3) | ✅ | ✅ | — | — | ✗ | `test_approvals_after_restart.py` |
+| Provider resilience / same-vendor fallback (P1.4) | ✅ | ✅ | — | — | ✗ | fallback model id NOT live-verified |
+| Second provider via keychain (P1.5) | ✅ | ✅ | ✅ (fakes) | — | ✗ | **BLOCKED: paid key** for live judge |
+| Emergency stop, persisted (P1.6) | ✅ | ✅ | — | — | ✗ | `test_killswitch_policy.py`, `test_phase1_security_review.py` |
+| Prompt-injection taint (P1.7) | ✅ | ✅ | ✅ (real dispatcher harness) | — | ✗ | `test_prompt_injection.py`; security reviewed |
+| RAM-aware concurrency (P1.8) | ✅ | ✅ | — | — | ✗ | micro-task path DEFERRED |
+| Durable notifications (P1.9) | ✅ | ✅ | — | — | ✗ | |
+| Unknown verifier fails (P1.10) | ✅ | ✅ | — | — | ✗ | |
 | Business Manager, roles, connectors, Android, offline voice | ✗ | ✗ | ✗ | ✗ | ✗ | Phases 4–5 |
 
 ## Pending real-Mac validation (final stage)
@@ -56,8 +67,17 @@ Each item lists the procedure source. Nothing here is complete.
 | V0-13 | Dashboard remote mode from the phone over TLS (opt-in) | phone, network |
 | V0-14 | Second-provider independent judge (`tests/live`) | paid key |
 
-### Added by later phases
-(appended at each phase checkpoint)
+### Added by Phase 1
+| ID | Check | Needs |
+|---|---|---|
+| V1-01 | A scheduled goal fires in the running app and its report reaches the HUD and phone | app running across a schedule slot |
+| V1-02 | Restart while an approval is pending → "needs your approval again" banner → approve → runs once | owner |
+| V1-03 | STOP ALL (HUD, Ctrl+Shift+K, phone) halts actions; restart keeps it stopped; resume works only at the HUD | owner, phone |
+| V1-04 | Read a web page containing a planted instruction → the injected send or write asks on the HUD | owner, network |
+| V1-05 | Real model safety refusal (each vendor) → goal BLOCKED, no vendor fallback | keys |
+| V1-06 | Gemini 429 with a retry delay → backoff, then fallback model `gemini-2.5-flash-lite` (id unverified) | key, quota |
+| V1-07 | Worker concurrency drops under real memory pressure on the 8 GB Mac | hardware |
+| V1-08 | Two-provider independent judge (`tests/live`) | **paid second key** |
 
 ## Change log
 - 2026-11-30: created at the end of Phase 0; Phase 0 frozen on `dev/phase-0`.

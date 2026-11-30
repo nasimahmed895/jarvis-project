@@ -35,6 +35,8 @@ Phase 0 deviation (recorded): Phase 0 did run real-app smoke tests (offscreen, f
 
 ## Phase 1: Reliable Autonomy (finish Stage 4)
 
+> **Status (2026-11-30): implemented on `dev/phase-1` and security reviewed (all findings fixed). P1.8's micro-task path is DEFERRED: the live model calls single tools directly and the `agent` tool forbids one-step plans, so there is no structured single-call request to route. See `JARVIS_PHASE_1_COMPLETION_REPORT.md`.**
+
 Goal: delegated and scheduled goals run unattended, safely, and survive restarts, with honest outcomes.
 
 | ID | Task | Main files | Automated / integration exit | Pending for real-world | Effort |
