@@ -103,11 +103,14 @@ class PushToTalk:
     def start(self) -> str:
         """Begin watching. Returns the scope actually achieved."""
         self.stop()
-        self._stop.clear()
+        # A fresh Event per thread: clearing a shared one would revive a
+        # previous poller whose join() timed out, giving two live listeners.
+        self._stop = threading.Event()
         if _OS == "Windows" and self._can_poll():
             self._scope = "global"
             self._thread = threading.Thread(
-                target=self._poll_loop, name="push-to-talk", daemon=True)
+                target=self._poll_loop, args=(self._stop,),
+                name="push-to-talk", daemon=True)
             self._thread.start()
         else:
             self._scope = "window"
@@ -145,14 +148,15 @@ class PushToTalk:
         except Exception:
             pass          # a listener fault must never kill the watcher
 
-    def _poll_loop(self) -> None:
+    def _poll_loop(self, stop: threading.Event | None = None) -> None:
+        stop = stop or self._stop
         import ctypes
         user32 = ctypes.windll.user32
         codes = [_VK[k] for k in self._chord]
         period = 1.0 / _POLL_HZ
         down_since = 0.0
 
-        while not self._stop.is_set():
+        while not stop.is_set():
             try:
                 # The high bit of the return value is "currently down".
                 down = all(user32.GetAsyncKeyState(c) & 0x8000 for c in codes)
@@ -167,7 +171,8 @@ class PushToTalk:
             else:
                 down_since = 0.0
                 self._set_held(False)
-            self._stop.wait(period)
+            stop.wait(period)
 
-        self._set_held(False)
-        self._scope = "window"
+        if stop is self._stop:        # a superseded poller must not touch live state
+            self._set_held(False)
+            self._scope = "window"

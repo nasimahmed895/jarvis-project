@@ -267,7 +267,10 @@ class MCPRegistry:
             data = json.loads(p.read_text(encoding="utf-8"))
         except Exception as e:
             self._log(f"[MCP] bad config {p}: {e}")
+            self._report("mcp", "failed", f"bad config {p.name}: {type(e).__name__}")
+            self._notify(f"ERR: MCP config {p.name} is invalid ({type(e).__name__}); no MCP tools loaded.")
             return
+        failed: list = []
         for entry in data.get("servers", []):
             if entry.get("disabled"):
                 continue
@@ -289,6 +292,22 @@ class MCPRegistry:
                              f"({len(server.tools())} tools).")
             except Exception as e:
                 self._log(f"[MCP] {name} failed to start: {e}")
+                failed.append(name)
+                # Visible, not console-only: the owner otherwise sees tools
+                # silently missing.
+                self._notify(f"ERR: MCP '{name}' failed to start ({type(e).__name__}).")
+        if failed:
+            self._report("mcp", "degraded", "failed: " + ", ".join(failed))
+        elif self._servers:
+            self._report("mcp", "ok", f"{len(self._servers)} server(s)")
+
+    @staticmethod
+    def _report(subsystem: str, state: str, detail: str) -> None:
+        try:
+            from core import startup_status
+            startup_status.record(subsystem, state, detail)
+        except Exception:
+            pass
 
     def shutdown(self) -> None:
         for s in self._servers.values():

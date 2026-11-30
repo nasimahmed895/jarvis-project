@@ -35,6 +35,7 @@ for _stream in ("stdout", "stderr"):
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
+import os
 from contextlib import AsyncExitStack, asynccontextmanager
 import re
 import threading
@@ -78,6 +79,8 @@ from core                     import gemini as _gemini
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
+from core                      import startup_status
+from core.logging_setup         import get_logger, init_logging
 from core                      import audio_devices
 from core                      import tasks as agent_tasks
 from core                      import planner as agent_planner
@@ -312,9 +315,33 @@ def _render_prompt(template: str, values: dict) -> str:
     return out
 
 
+class MissingAPIKeyError(RuntimeError):
+    """No Gemini key anywhere JARVIS looks. The message says where to put one
+    and never contains a key."""
+
+
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    """The Gemini key for the Live session, from the same sources as every
+    side call: GEMINI_API_KEY env var, then the OS keychain, then
+    config/api_keys.json (path anchored to this file, not the CWD).
+
+    Before Phase 0 this read only the JSON file; a missing file or key raised
+    a bare FileNotFoundError/KeyError that the run loop retried every 3 s
+    forever with nothing on screen, and a key stored only in the keychain was
+    ignored. No placeholder is ever substituted."""
+    env = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env:
+        return env
+    try:
+        from core import gemini as _gm
+        key = (_gm.api_key(refresh=True) or "").strip()
+    except Exception:
+        key = ""
+    if key:
+        return key
+    raise MissingAPIKeyError(
+        "No Gemini API key found. Enter it in the setup screen, or set the "
+        f"GEMINI_API_KEY environment variable, or add \"gemini_api_key\" to {API_CONFIG_PATH}.")
 
 
 def _load_system_prompt() -> str:
@@ -730,6 +757,7 @@ class JarvisLive:
             print("[JARVIS] 🔗 Loaded persisted session handle (TTL-fresh)")
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
+        self._last_degraded_line = None   # last "started with problems" line shown
         self._briefing_sent    = False          # morning briefing fires once per process
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
@@ -818,9 +846,24 @@ class JarvisLive:
         # session to talk to.
         if get_push_to_talk_enabled():
             try:
-                self.set_push_to_talk(True)
+                _scope = self.set_push_to_talk(True)
+                # No global hook (macOS/Linux): the window chord must be
+                # installed, or the mic gate drops every frame (C5 bug).
+                if _scope != "global":
+                    _ens = getattr(self.ui, "ensure_ptt_shortcut", None)
+                    if _ens is not None:
+                        _ens(True)
+                startup_status.record("push_to_talk", startup_status.OK if _scope == "global"
+                                      else startup_status.DEGRADED,
+                                      "" if _scope == "global" else "window-focused only")
             except Exception as e:
+                startup_status.record_exception("push_to_talk", e)
                 print(f"[JARVIS] ⚠ Push-to-talk unavailable: {e}")
+                self._ptt_enabled = False     # never leave the mic gated shut
+                try:
+                    self.ui.write_log(f"ERR: Push-to-talk unavailable — {type(e).__name__}: {e}")
+                except Exception:
+                    pass
         # UI control surface for the Wake Word settings section.
         self.ui.wake_is_ready    = wake_is_ready          # () -> bool
         self.ui.wake_get_state   = self._wake_state       # () -> dict
@@ -1151,6 +1194,11 @@ class JarvisLive:
 
         if self._ptt is None:
             self._ptt = PushToTalk(self._on_ptt)
+        else:
+            # Re-enable without a stop in between must not leave a second
+            # polling thread running (PushToTalk.start is idempotent, but make
+            # the contract explicit here).
+            self._ptt.stop()
         scope = self._ptt.start()
         # A window-scoped chord is a real limitation, not a detail — say it once
         # in the log so nobody wonders why it does nothing while another app is
@@ -1174,7 +1222,13 @@ class JarvisLive:
                 self._awake = True
                 self._last_user_speech = time.monotonic()
         try:
-            self.ui.set_state("LISTENING" if held else "SLEEPING")
+            if held:
+                self.ui.set_state("LISTENING")
+            else:
+                # Released: mic is gated. "SLEEPING" only means the wake word
+                # is waiting; with wake word off (or awake) it is just idle.
+                asleep = self._wake_enabled and not self._awake
+                self.ui.set_state("SLEEPING" if asleep else "IDLE")
         except Exception:
             pass
 
@@ -1405,7 +1459,9 @@ class JarvisLive:
         name = fc.name
         args = dict(fc.args or {})
 
-        print(f"[JARVIS] 🔧 {name}  {args}")
+        # Argument VALUES can carry message bodies, credentials or personal
+        # data: the console gets the tool name and argument names only.
+        print(f"[JARVIS] 🔧 {name}  args={sorted(args)}")
         try:
             agent_journal.write("voice_tool_call", tool=name, args=args)
         except Exception:
@@ -2888,6 +2944,7 @@ class JarvisLive:
             asyncio.create_task(self._process_dashboard_commands())
         except Exception as e:
             print(f"[Dashboard] Disabled: {e}")
+            startup_status.record_exception("dashboard", e)
             self._dashboard = None
 
         while True:
@@ -2973,6 +3030,13 @@ class JarvisLive:
                         self._awake = True
                         self.ui.set_state("LISTENING")
                         self.ui.write_log("SYS: JARVIS online.")
+                    startup_status.record("gemini_api_key", startup_status.OK)
+                    startup_status.record("live_session", startup_status.OK)
+                    # Partial initialisation is never reported as plain success.
+                    _degraded = startup_status.summary_line()
+                    if _degraded and _degraded != self._last_degraded_line:
+                        self._last_degraded_line = _degraded
+                        self.ui.write_log(_degraded)
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})
@@ -2995,8 +3059,10 @@ class JarvisLive:
                         _gr = goal_runner.ensure_configured(declarations_provider=self._all_declarations, notify=self.ui.write_log, router_provider=_gr_prov.get_router, executor_provider_fn=_gr_prov.executor_provider)
                         self._worker.add_terminal_listener(_gr.on_task_terminal)
                         _gr.start_reconcile()   # single-flight: never a second sweep thread
+                        startup_status.record("goal_runner", startup_status.OK)
                     except Exception as _gr_err:
                         print(f"[GoalRunner] disabled: {_gr_err}")
+                        startup_status.record_exception("goal_runner", _gr_err)
                     tg.create_task(self._worker.run())
                     tg.create_task(self._watch_reconnect())
                     tg.create_task(self._send_realtime())
@@ -3176,15 +3242,28 @@ class JarvisLive:
                         print("[JARVIS] 1008 session expiry — attempting resume.")
                     continue
 
-                # Invalid API key — stop hammering the API, prompt re-configuration
-                if "API key not valid" in err_str or "1007" in err_str:
-                    self.ui.write_log("ERR: API key invalid — please re-enter your key.")
+                # Missing or invalid API key — stop hammering the API,
+                # say exactly what is wrong, prompt re-configuration.
+                _missing = isinstance(e, MissingAPIKeyError)
+                if _missing or "API key not valid" in err_str or "1007" in err_str:
+                    if _missing:
+                        self.ui.write_log(f"ERR: {e}")
+                        startup_status.record("gemini_api_key", startup_status.CRITICAL,
+                                              "missing")
+                    else:
+                        self.ui.write_log("ERR: API key invalid — please re-enter your key.")
+                        startup_status.record("gemini_api_key", startup_status.CRITICAL,
+                                              "rejected by the API")
                     self.ui.set_state("SLEEPING")
                     self.ui.prompt_reconfig()
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
+                    try:   # drop the cached key so side calls use the new one
+                        _gemini.api_key(refresh=True)
+                    except Exception:
+                        pass
                     print("[JARVIS] New API key saved — reconnecting...")
-                    _conn_backoff = 3
+                    self._conn_backoff = 3      # was a dead local: never applied
                     continue
 
                 # Network / timeout errors — log clearly and back off
@@ -3217,18 +3296,70 @@ class JarvisLive:
             print(f"[JARVIS] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 
+def _shutdown_subsystems(jarvis) -> None:
+    """Best-effort, bounded cleanup when the window closes. Before Phase 0 the
+    process simply ended: MCP child processes could be orphaned and the goal
+    sweep / push-to-talk threads were never stopped. Each step is isolated so
+    one failure cannot skip the rest, and failures are logged, not hidden."""
+    log = get_logger("jarvis.shutdown")
+    steps = []
+    if jarvis is not None:
+        steps.append(("push_to_talk", lambda: jarvis._ptt.stop() if getattr(jarvis, "_ptt", None) else None))
+        steps.append(("mcp", lambda: jarvis._mcp.shutdown() if getattr(jarvis, "_mcp", None) else None))
+    try:
+        from core.goal_runner import shutdown as _gr_shutdown
+        steps.append(("goal_runner", lambda: _gr_shutdown(3.0)))
+    except Exception as e:
+        log.error("shutdown: goal_runner import failed: %s", type(e).__name__)
+    for name, fn in steps:
+        try:
+            fn()
+            log.info("shutdown: %s stopped", name)
+        except Exception as e:
+            log.error("shutdown: %s failed: %s", name, startup_status.describe_exception(e))
+
+
 def main():
+    init_logging()                 # file log (logs/jarvis.log) from the first line
     ui = JarvisUI("face.png")
+    holder = {"jarvis": None}
 
     def runner():
         ui.wait_for_api_key()
-        jarvis = JarvisLive(ui)
+        try:
+            jarvis = JarvisLive(ui)
+        except Exception as e:
+            # A crash here used to kill this daemon thread silently and leave
+            # a HUD with no backend. Say so on screen and in the log.
+            startup_status.record_exception("backend_init", e, critical=True)
+            get_logger("jarvis.startup").exception("backend init failed")
+            try:
+                ui.write_log(f"ERR: JARVIS could not start — {startup_status.describe_exception(e)}. "
+                             "See logs/jarvis.log.")
+                ui.set_state("IDLE")
+            except Exception:
+                pass
+            return
+        holder["jarvis"] = jarvis
+        startup_status.record("backend_init", startup_status.OK)
         try:
             asyncio.run(jarvis.run())
         except KeyboardInterrupt:
             print("\n🔴 Shutting down...")
+        except Exception as e:
+            startup_status.record_exception("event_loop", e, critical=True)
+            get_logger("jarvis.runtime").exception("event loop crashed")
+            try:
+                ui.write_log(f"ERR: JARVIS stopped — {startup_status.describe_exception(e)}. "
+                             "See logs/jarvis.log.")
+            except Exception:
+                pass
 
-    threading.Thread(target=runner, daemon=True).start()
+    threading.Thread(target=runner, daemon=True, name="jarvis-backend").start()
+    try:
+        ui.root._app.aboutToQuit.connect(lambda: _shutdown_subsystems(holder["jarvis"]))
+    except Exception as e:
+        print(f"[JARVIS] shutdown hook not installed: {type(e).__name__}")
     ui.root.mainloop()
 
 if __name__ == "__main__":

@@ -3597,6 +3597,7 @@ class MainWindow(QMainWindow):
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
     _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
+    _ptt_shortcut_sig = pyqtSignal(bool)     # backend thread -> install/remove window PTT chord
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
@@ -3927,6 +3928,7 @@ class MainWindow(QMainWindow):
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
+        self._ptt_shortcut_sig.connect(self._apply_ptt_shortcut)
         self._cam_stream_sig.connect(self._on_cam_stream)
         self._cam_frame_sig.connect(self._on_cam_frame)
         self._wake_btns_sig.connect(self._refresh_wake_btns)
@@ -7576,8 +7578,20 @@ class MainWindow(QMainWindow):
         if not needed:
             sc = getattr(self, "_ptt_sc", None)
             if sc is not None:
+                # Release the Qt objects: disabling alone left one QShortcut
+                # and one QTimer behind on every off/on toggle.
                 sc.setEnabled(False)
+                try:
+                    sc.activated.disconnect()
+                except Exception:
+                    pass
+                sc.deleteLater()
                 self._ptt_sc = None
+            tm = getattr(self, "_ptt_release", None)
+            if tm is not None:
+                tm.stop()
+                tm.deleteLater()
+                self._ptt_release = None
             self._ptt_hold(False)
             return
         if getattr(self, "_ptt_sc", None) is not None:
@@ -8212,6 +8226,13 @@ class JarvisUI:
     @on_audio_device_change.setter
     def on_audio_device_change(self, cb):
         self._win.on_audio_device_change = cb
+
+    def ensure_ptt_shortcut(self, needed: bool) -> None:
+        """Thread-safe: install (or remove) the window-scoped push-to-talk
+        chord. The backend calls this when it restores a saved PTT setting at
+        startup; before Phase 0 nothing installed the chord on that path, so
+        on macOS/Linux every mic frame was dropped until PTT was toggled."""
+        self._win._ptt_shortcut_sig.emit(bool(needed))
 
     def show_confirm(self, title: str, detail: str) -> None:
         """Thread-safe: raise the irreversible-action gate. Called from action
