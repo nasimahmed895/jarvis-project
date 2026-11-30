@@ -17,3 +17,8 @@
 - Restored `tests/` (deleted in 38fa749); fixed predictor calendar-drift bug; untracked runtime data; gitignore `memory/journal/`, `config/.memory_key`.
 - `core/providers`: Claude/OpenAI/Gemini adapters, router (manual/auto/rotation/fallback/cross-verify), circuit breaker, budget guard, usage log, neutral conversation store, bench script.
 - Safety: send_message / desktop exec gated; shell/python_exec/email/browser-sensitive fail closed without HUD; forget removes vector copy; grounded `www.` fix.
+
+## Cycle 2 — goal engine operational and safe (branch dev/cycle-2-hardening)
+- Security: trust mode consent-only and not self-grantable; finance/crm/payment/code_helper/dev_agent gated; file_controller cannot reach secrets/stores/project code.
+- Goals: `goal cancel`, CANCELLED status, immediate reconciliation on any cancel path, approvals revoked on cancel; real provider router + executor identity wired; judge token budget fixed (live-found); delegate reply no longer says "could not be started" for fast goals.
+- Tests: 1277 → 1405 passed; opt-in live suite (`tests/live`, `JARVIS_LIVE=1`).

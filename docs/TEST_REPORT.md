@@ -8,7 +8,11 @@
 | After cycle-2 units (approvals, goals, task engine) | same, run twice | 1202 passed, 4 skipped, 0 failed |
 | After goal delegation + outcome-anchored rule | same, run twice | **1277 passed, 4 skipped, 0 failed**, identical both runs; `tests/e2e` stable over 3 extra runs |
 
-Skips (4): 3 pre-existing; 1 live-network provider smoke test (requires `OPENAI_API_KEY`).
+| **Cycle 2** (hardening, +128 tests) | `python3 -m pytest -o addopts="--strict-markers"` ×3 | **1405 passed, 13 skipped, 0 failed**, identical 3 runs; e2e dir stable over 8 extra loops |
+
+Cycle-2 detail: `test_trust_mode` 19 · `test_finance_crm_gating` 27 · `test_goal_cancellation` (e2e) 18 · `test_goal_real_actions` (e2e) 9 · `test_goal_via_router` (e2e) 5 · `test_provider_runtime` 12 · `test_file_controller_protected` 13 · `test_cycle2_review_fixes` 24 · live (opt-in) 9. Regression value proven by running the new tests against old code: trust 15/19 fail, finance/crm 24/27 fail, cancel-path tests time out / fail. Live results and real defects found: `.claude/project/reports/CYCLE2_REPORT.md` §4. Skips now 13 = 4 old + 9 live (need `JARVIS_LIVE=1` + keys).
+
+Skips (4, before cycle 2): 3 pre-existing; 1 live-network provider smoke test (requires `OPENAI_API_KEY`).
 Test files: ~125 (104 restored + new, incl. `tests/e2e/`). New tests this effort: ~485 (suite grew 792 → 1277).
 During unit work one test (`test_confirm::test_resolve_notifies_jarvis_when_user_confirms`) failed only in full-suite runs (state leak while U1 was mid-work); fixed by U1's autouse queue-isolation fixture; confirmed green in two consecutive full runs after all units merged.
 

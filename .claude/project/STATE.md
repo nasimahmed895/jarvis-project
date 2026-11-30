@@ -1,15 +1,16 @@
 # State
 
-phase: cycle-2 COMPLETE at library level — AWAITING OWNER REVIEW before integration into main.py (live behaviour change)
-last_completed_task: U1 approvals/awaiting_user, U2 goal engine, U3 task engine committed (c8b38a9, 34c59ed, c1a2b36); suite 1202 passed / 4 skipped (x2); cross-unit e2e passed
-next_task: cycle 3 = integrate engine into main.py behind flags; route finance/crm through gate(); live provider benchmark (needs owner key)
-blocking: owner decisions (trust mode, test-deletion intent, business answers); temporary Gemini key not provided (no live tests); main.py integration changes live behaviour -> wants owner go-ahead
+phase: cycle-2 (goal-engine hardening) COMPLETE on branch dev/cycle-2-hardening — AWAITING OWNER REVIEW before merge/integration
+last_completed_task: S1 trust mode, S2 finance/crm/payment gating, S3 cancellation lifecycle, G1 router wiring, G2 e2e, review fixes, partial live tests (Gemini only)
+suite: 1405 passed, 13 skipped (4 old + 9 live opt-in), 0 failed; 3 consecutive full runs identical
+next_task: (1) run tests/live with a SECOND provider key (independent judge is the key unproven claim); (2) owner launches the real app once and exercises `goal delegate/cancel` + HUD; (3) click-spoofing hole; (4) REFUSED sentinel for tools
+blocking: second provider key; owner time for a real app run; owner review of behaviour changes (trust no longer skips any gate; owner-cancelled goal = CANCELLED)
 last_checkpoint: 2026-11-30
 
 ## Workspace
 - Protected original: /Users/pcm1-v4/Desktop/root/project/jarvis-project (agentick-mode @ 38fa749, untouched)
-- Dev worktree: /Users/pcm1-v4/Desktop/root/project/jarvis-dev (dev/cycle-1)
+- Dev worktree: /Users/pcm1-v4/Desktop/root/project/jarvis-dev — branches dev/cycle-1 (base) and dev/cycle-2-hardening (this cycle)
 - Backup: /Users/pcm1-v4/Desktop/root/project/jarvis-backups/ ; tag backup/pre-cycle-1
 
 ## Resume
-Read docs/IMPLEMENTATION_STATUS.md, docs/TEST_REPORT.md, .claude/project/TASK_BOARD.md, DECISIONS.md.
+Read .claude/project/reports/CYCLE2_REPORT.md, then docs/IMPLEMENTATION_STATUS.md, docs/KNOWN_LIMITATIONS.md.

@@ -8,7 +8,7 @@
 | C1-2 | 1 | Backup + worktree + restore tests + baseline | orchestrator | done | C1-1 | bundle verified; 792p/1f baseline |
 | C1-3 | 2 | core/providers multi-AI layer | backend-developer | done (unwired) | C1-2 | 92 tests + independent smoke |
 | C1-4 | 5 | Safety gates fail-closed, vector forget cascade | backend-developer | done | C1-2 | 24 tests |
-| B0-1 | 1 | Central approval enforcement in dispatcher; fix finance/crm classification | backend-developer | todo (needs approval) | C1-4 | no tool path skips gate (tests) |
+| B0-1 | 1 | Central approval enforcement; fix finance/crm classification | backend-developer | **done (cycle 2: approval.require; finance/crm/payment/code_helper/dev_agent)** | C1-4 | no tool path skips gate (tests) |
 | B0-2 | 1 | Durable approval queue + `awaiting_approval` worker status (also fixes cycle-1 gates) | backend-developer | todo | B0-1 | dependent step blocks until approved/denied/expired |
 | B0-3 | 2 | Planner/repair onto ProviderRouter behind flag; live bench w/ temp keys | backend-developer | todo (needs keys) | C1-3 | flag off = no change; bench report |
 | B0-4 | 1 | Wire scheduler + goal->plan hook | backend-developer | todo | - | scheduled goal gets planned and run |
@@ -21,3 +21,7 @@
 | B4 | biz | 3 roles (Finance/KPI, Sales, Risk) + biz_run_role | backend-developer | todo | B1-B3,B0-3 | scripted scenarios, source citation, no leakage |
 | B5 | biz | Scheduled business reports | backend-developer | todo | B2,B4,B0-4 | end-to-end on synthetic data |
 | B6 | biz | First real connector(s), sandbox first | integration-engineer | blocked: owner input | B3 | sandbox tests before status promotion |
+| C2-S1..S3 | hardening | trust mode, finance/crm gating, cancellation lifecycle | backend-developer | done (verified) | C1-4 | see CYCLE2_REPORT |
+| C2-G1/G2 | goals | router in verification; e2e through real actions | backend-developer | done (verified; Gemini live) | C2-S | see CYCLE2_REPORT |
+| C2-L1 | live | independent judge with 2 providers | qa-engineer | **blocked: second provider key** | C2-G1 | tests/live skipped until key |
+| C3-1 | next | HUD click-spoofing mitigation; REFUSED sentinel; 429 retry-after/model fallback; persistent approvals | backend-developer | todo | C2 | see report §8 |
