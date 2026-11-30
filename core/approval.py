@@ -47,7 +47,7 @@ from core import confirm as _confirm
 _LVL1_READ_ONLY = frozenset({
     "web_search", "grounded", "research", "weather_report", "timezone_util",
     "context_recall", "vision_analyze", "screen_processor",
-    "system_monitor", "net_monitor", "finance",   # finance is read-only here
+    "system_monitor", "net_monitor",
     "youtube_video",                               # transcript/summary only
     "browser_control.get_text", "browser_control.get_url",
     "browser_control.get_state", "browser_control.list_tabs",
@@ -76,6 +76,39 @@ _LVL3_IRREVERSIBLE = frozenset({
 })
 
 
+# Verb-dispatcher tools whose level depends on the ACTION (real action names
+# from actions/finance.py and actions/crm.py). The bare tool name is never
+# trusted: an unknown or missing action falls to LVL2, never LVL1.
+_VERB_LEVELS: dict[str, dict[int, frozenset]] = {
+    "finance": {
+        1: frozenset({
+            "list_expenses", "monthly_summary", "list_invoices",
+            "list_subscriptions", "subscription_cost", "list_budgets",
+            "budget_status", "upcoming_bills",
+        }),
+        3: frozenset({"delete_expense", "pay_bill"}),
+        # LVL2 (mutating, recoverable): add_expense, add_invoice,
+        # invoice_status, add_subscription, cancel_subscription, set_budget,
+        # add_bill, add_receipt, link_receipt — and anything unknown.
+    },
+    "crm": {
+        1: frozenset({
+            "list_contacts", "search", "recent", "due_follow_ups",
+            "list_follow_ups", "stats",
+        }),
+        3: frozenset({"delete_contact"}),
+        # LVL2: add_contact, update_contact, set_tier, log, add_follow_up,
+        # resolve — and anything unknown.
+    },
+}
+
+# Business categories declared by a caller (see classify_declared).
+_DECLARED_LVL3 = frozenset({
+    "financial_transaction", "legal_commitment", "employee_decision",
+    "irreversible_operation", "record_deletion", "threshold_edit",
+})
+_DECLARED_THRESHOLD = frozenset({"ad_spend", "pricing_change", "payment"})
+
 # LVL2 is the default for anything not in LVL1 or LVL3. The table below is only
 # needed to enumerate categories the preference file can toggle to auto.
 _LVL2_CATEGORIES = {
@@ -86,7 +119,7 @@ _LVL2_CATEGORIES = {
     "form_submit":       "browser_control.fill_form",
     "upload_file":       "browser_control.upload",
     "download_file":     "downloader",
-    "crm_write":         "crm.write",
+    "crm_write":         "crm.add_contact",   # + update_contact, set_tier, ...
 }
 
 _PREFS_PATH = Path(__file__).resolve().parent.parent / "config" / "approval.json"
@@ -112,11 +145,45 @@ def _lookup_key(tool: str, args: dict | None) -> str:
 
 def classify(tool: str, args: dict | None = None) -> Classification:
     key = _lookup_key(tool, args)
+    verbs = _VERB_LEVELS.get(tool)
+    if verbs is not None:
+        action = key[len(tool) + 1:] if key != tool else ""
+        if action in verbs.get(3, ()):
+            return Classification(3, key, "irreversible / deletes or pays")
+        if action in verbs.get(1, ()):
+            return Classification(1, key, "read-only action")
+        return Classification(2, key, "mutating or unknown action")
     if key in _LVL3_IRREVERSIBLE or tool in _LVL3_IRREVERSIBLE:
         return Classification(3, key, "irreversible or financial")
     if key in _LVL1_READ_ONLY or tool in _LVL1_READ_ONLY:
         return Classification(1, key, "read-only / clearly reversible")
     return Classification(2, key, "mutating but recoverable")
+
+
+def classify_declared(category: str, *, amount: float | None = None,
+                      threshold: float | None = None) -> Classification:
+    """Level for a business action the CALLER has labelled with a category.
+
+      financial_transaction, legal_commitment, employee_decision,
+      irreversible_operation, record_deletion, threshold_edit   -> LVL3
+      ad_spend, pricing_change, payment -> LVL3 when `amount` exceeds
+          `threshold`, else LVL2. If either number is missing the amount
+          cannot be shown to be under the limit, so it fails closed to LVL3.
+      anything else -> LVL2 (same default as an unknown tool).
+    """
+    cat = str(category or "").lower().strip()
+    if cat in _DECLARED_LVL3:
+        return Classification(3, cat, "declared high-stakes category")
+    if cat in _DECLARED_THRESHOLD:
+        try:
+            over = (amount is None or threshold is None
+                    or float(amount) > float(threshold))
+        except (TypeError, ValueError):
+            over = True
+        if over:
+            return Classification(3, cat, "over threshold or amount unknown")
+        return Classification(2, cat, "within threshold")
+    return Classification(2, cat, "unrecognised declared category")
 
 
 def _load_prefs() -> dict:
@@ -175,4 +242,7 @@ def gate(tool: str, args: dict | None,
         title=title,
         detail=detail,
         run=run,
+        category=f"lvl{cls.level}",
+        tool=tool,
+        args=args or {},
     )

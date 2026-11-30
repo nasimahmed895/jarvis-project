@@ -27,6 +27,8 @@ from core import journal as _journal
 from core import gemini as _gem
 from core import planner as _planner
 from core import killswitch as _killswitch
+from core import confirm as _confirm
+from core import approval_queue as _aq
 from core.resource_gate import OPEN_GATE
 
 
@@ -49,6 +51,16 @@ _MAX_REPAIRS = 2
 # the remaining plan. Two attempts is enough to escape a dead end without
 # risking an infinite loop of replans that all fail the same way.
 _MAX_REPLANS = 2
+
+# A tool result starting with this means "a human must approve first" — the
+# action has NOT happened. The step parks as awaiting_user (see _run_step).
+_PENDING_SENTINEL = _confirm.PENDING_SENTINEL
+
+# How often the awaiting-step sweep runs (expiry of unanswered approvals).
+_SWEEP_SECONDS = 1.0
+
+# Fallback deadline for an awaiting step that has no queue row to expire it.
+_AWAIT_FALLBACK_SECONDS = _confirm.TIMEOUT_SECONDS + 30.0
 
 
 Dispatcher = Callable[[str, dict], Awaitable[str]]
@@ -75,8 +87,19 @@ class TaskWorker:
                  notify: Notifier | None = None,
                  declarations: DeclarationProvider | None = None,
                  resource_gate: Any | None = None,
-                 notify_queue: Any | None = None):
+                 notify_queue: Any | None = None,
+                 approval_queue: Any | None = None):
         self._dispatch = dispatch
+        # Durable approval queue used to link/expire awaiting steps. None ->
+        # the process default (memory/approvals.sqlite); an unusable queue
+        # degrades to the in-memory fallback deadline below.
+        self._approval_queue = approval_queue
+        # approval_id -> confirm outcome, kept so an outcome that arrives
+        # before the step has been linked is not lost.
+        self._outcomes: dict[int, dict] = {}
+        self._await_deadline: dict[int, float] = {}
+        self._last_sweep = 0.0
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._notify = notify or (lambda _m: None)
         # Declaration provider is read lazily on each replan so plugins that
         # hot-register tools are reflected without a worker restart. Absent
@@ -112,12 +135,15 @@ class TaskWorker:
         latency; the timeout is just the safety heartbeat.
         """
         loop = asyncio.get_event_loop()
+        self._loop = loop
         def _wake():
             try:
                 loop.call_soon_threadsafe(self._nudge.set)
             except RuntimeError:
                 pass   # loop already closed
         _tasks.subscribe(_wake)
+        # Hear about HUD approve/deny/timeout so awaiting steps resolve.
+        _confirm.add_outcome_listener(self.on_confirm_outcome)
         self._rehydrate()
         self._notify("SYS: Agent worker online.")
         try:
@@ -135,6 +161,8 @@ class TaskWorker:
                 self._nudge.clear()
         finally:
             _tasks.unsubscribe(_wake)
+            _confirm.remove_outcome_listener(self.on_confirm_outcome)
+            self._loop = None
             for t in list(self._inflight.values()):
                 t.cancel()
 
@@ -142,7 +170,11 @@ class TaskWorker:
         """Any step left 'running' from a prior crash is reset to 'planned'
         so the next tick will retry it. Tasks whose status is 'running'
         stay that way — we have no way to know if they finished, so let the
-        step state dictate truth."""
+        step state dictate truth.
+
+        'awaiting_user' steps are deliberately left alone: re-planning them
+        would re-run a gated action. They are expired by the sweep once their
+        approval row (or, with no row, a fresh fallback deadline) runs out."""
         for s in _tasks.list_tasks(status="running"):
             for step in _tasks.task_steps(s["id"]):
                 if step["status"] == "running":
@@ -150,6 +182,9 @@ class TaskWorker:
                         step["id"], "planned",
                         error="(restarted after crash)",
                     )
+                elif step["status"] == "awaiting_user":
+                    self._await_deadline.setdefault(
+                        step["id"], time.monotonic() + _AWAIT_FALLBACK_SECONDS)
 
     async def _tick(self) -> None:
         # Honor the emergency stop before anything else.
@@ -158,6 +193,7 @@ class TaskWorker:
                 t.cancel()
             self._stop.set()
             return
+        self._sweep_awaiting()
         # Reap finished dispatches.
         for sid in list(self._inflight):
             t = self._inflight[sid]
@@ -213,14 +249,16 @@ class TaskWorker:
                                    tool=tool, result=text, repairs=repairs)
                     return
                 timeout_s = step.get("timeout_s")
+                dispatched_at = time.time()
                 try:
-                    if timeout_s and float(timeout_s) > 0:
-                        result = await asyncio.wait_for(
-                            self._dispatch(tool, args),
-                            timeout=float(timeout_s),
-                        )
-                    else:
-                        result = await self._dispatch(tool, args)
+                    with _confirm.step_scope(sid):
+                        if timeout_s and float(timeout_s) > 0:
+                            result = await asyncio.wait_for(
+                                self._dispatch(tool, args),
+                                timeout=float(timeout_s),
+                            )
+                        else:
+                            result = await self._dispatch(tool, args)
                 except asyncio.TimeoutError:
                     err = f"timeout after {timeout_s}s"
                     _journal.write("step_timeout", step_id=sid, tool=tool,
@@ -245,6 +283,12 @@ class TaskWorker:
                     if await self._attempt_replan(task_id, step, err):
                         return
                     self._notify(f"SYS: ✗ {verb} — {err}")
+                    return
+                if isinstance(result, str) and \
+                        result.lstrip().startswith(_PENDING_SENTINEL):
+                    # The tool did NOT act: it raised an on-screen approval.
+                    # Park the step; no verify, no repair, no replan.
+                    self._park_awaiting(step, result, dispatched_at)
                     return
                 ok, why = _verify(verify or None, result, tool, args,
                                   pre_url=pre_url)
@@ -278,6 +322,202 @@ class TaskWorker:
             raise
         finally:
             self._maybe_finalise_task(task_id)
+
+    # ── approval-gated steps ────────────────────────────────────────────────
+    def _queue(self):
+        if self._approval_queue is not None:
+            return self._approval_queue
+        try:
+            return _aq.get_default()
+        except Exception:
+            return None
+
+    def _park_awaiting(self, step: dict, result: str,
+                       dispatched_at: float) -> None:
+        sid = step["id"]
+        _tasks.set_step_status(sid, "awaiting_user",
+                               result=str(result)[:4000])
+        self._await_deadline[sid] = time.monotonic() + _AWAIT_FALLBACK_SECONDS
+        approval_id = self._link_approval(step, dispatched_at)
+        _journal.write("step_awaiting_user", task_id=step["task_id"],
+                       step_id=sid, tool=step["tool"], verb=step["verb"],
+                       approval_id=approval_id)
+        self._notify(f"SYS: ⏸ {step['verb']} — waiting for your approval")
+        # The user may already have answered before we linked the step.
+        early = self._outcomes.pop(approval_id, None) if approval_id else None
+        if early is not None:
+            self._apply_outcome(sid, early)
+
+    def _link_approval(self, step: dict, dispatched_at: float) -> int | None:
+        """Find the queue row raised by this dispatch and bind it to the step.
+        Normally confirm.step_scope already linked it; otherwise claim the
+        newest unlinked row created during the dispatch, preferring one whose
+        tool/key mentions this step's tool."""
+        q = self._queue()
+        if q is None:
+            return None
+        try:
+            existing = q.for_step(step["id"])
+            if existing is not None and existing["created_at"] >= dispatched_at - 1:
+                return existing["id"]
+            cands = q.unlinked_since(dispatched_at - 1)
+            if not cands:
+                return None
+            tool = str(step["tool"]).lower()
+            named = [c for c in cands
+                     if tool in str(c["tool"]).lower()
+                     or tool in str(c["category"]).lower()]
+            pick = (named or cands)[-1]
+            q.link_step(pick["id"], step["id"])
+            return pick["id"]
+        except Exception as e:
+            print(f"[Worker] approval link failed: {e}")
+            return None
+
+    def on_confirm_outcome(self, outcome: dict) -> None:
+        """core.confirm listener (any thread). Resolves the step bound to the
+        approval, or remembers the outcome until the step is linked."""
+        aid = outcome.get("approval_id")
+        if aid is None:
+            return
+        sid = None
+        q = self._queue()
+        if q is not None:
+            try:
+                row = q.get(aid)
+                sid = row["step_id"] if row else None
+            except Exception:
+                sid = None
+        if sid is None:
+            if len(self._outcomes) > 256:
+                self._outcomes.clear()
+            self._outcomes[aid] = outcome
+            return
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(self._apply_outcome, sid, outcome)
+                return
+            except RuntimeError:
+                pass
+        self._apply_outcome(sid, outcome)
+
+    def _apply_outcome(self, step_id: int, outcome: dict) -> None:
+        status = outcome.get("status")
+        if status == "done":
+            self.resolve_awaiting(step_id, True, outcome.get("result"))
+        elif status == "error":
+            self.resolve_awaiting(step_id, False, None,
+                                  reason=outcome.get("reason") or
+                                  "approved action failed", approved_ran=True)
+        else:
+            reason = outcome.get("reason") or (
+                "user denied" if status == "denied" else "approval expired")
+            self.resolve_awaiting(step_id, False, None, reason=reason)
+
+    def resolve_awaiting(self, step_id: int, approved: bool,
+                         result: str | None = None, *,
+                         reason: str | None = None,
+                         approved_ran: bool = False) -> bool:
+        """Finish a step parked as 'awaiting_user'. Returns False (no-op) if
+        the step is not awaiting, so duplicate deliveries are harmless.
+
+        approved + result -> step done with the real result.
+        otherwise         -> step failed ("user denied" / "approval expired")
+                             and its transitive dependents are cancelled. It
+                             NEVER triggers a replan: that could re-attempt the
+                             very action the user just refused."""
+        step = _tasks.get_step(step_id)
+        if not step or step["status"] != "awaiting_user":
+            return False
+        task_id = step["task_id"]
+        self._await_deadline.pop(step_id, None)
+        verb = step["verb"]
+        if approved and not approved_ran and result is not None:
+            _tasks.set_step_status(step_id, "done", result=str(result)[:4000])
+            _journal.write("step_done", step_id=step_id, verb=verb,
+                           tool=step["tool"], result=str(result)[:600],
+                           repairs=0, via="approval")
+            self._notify(f"SYS: ✓ {verb}")
+        else:
+            why = reason or ("user denied" if not approved
+                             else "approved action returned no result")
+            _tasks.set_step_status(step_id, "failed", error=why)
+            _journal.write("step_denied", task_id=task_id, step_id=step_id,
+                           tool=step["tool"], reason=why)
+            self._cancel_dependents(task_id, step_id)
+            self._notify(f"SYS: ✗ {verb} — {why}")
+        self._maybe_finalise_task(task_id)
+        return True
+
+    def _cancel_dependents(self, task_id: int, step_id: int) -> None:
+        steps = _tasks.task_steps(task_id)
+        blocked = {step_id}
+        changed = True
+        while changed:
+            changed = False
+            for s in steps:
+                if s["id"] not in blocked and set(s.get("deps") or []) & blocked:
+                    blocked.add(s["id"])
+                    changed = True
+        for s in steps:
+            if s["id"] in blocked and s["id"] != step_id and \
+                    s["status"] in ("planned", "ready"):
+                _tasks.set_step_status(s["id"], "cancelled",
+                                       error=f"blocked by step {step_id}")
+
+    def _sweep_awaiting(self) -> None:
+        """Expire awaiting steps whose approval ran out (rate limited)."""
+        now_m = time.monotonic()
+        if now_m - self._last_sweep < _SWEEP_SECONDS:
+            return
+        self._last_sweep = now_m
+        q = self._queue()
+        if q is not None:
+            try:
+                q.expire_due(time.time())
+            except Exception as e:
+                print(f"[Worker] approval expiry failed: {e}")
+        try:
+            tasks = _tasks.list_tasks(status="running")
+        except Exception:
+            return
+        for t in tasks:
+            for step in _tasks.task_steps(t["id"]):
+                if step["status"] != "awaiting_user":
+                    continue
+                sid = step["id"]
+                row = None
+                if q is not None:
+                    try:
+                        row = q.for_step(sid)
+                    except Exception:
+                        row = None
+                if row is not None:
+                    st = row["status"]
+                    if st == "pending":
+                        continue
+                    out = self._outcomes.pop(row["id"], None)
+                    if out is not None:
+                        self._apply_outcome(sid, out)
+                    elif st in ("expired", "superseded"):
+                        self.resolve_awaiting(sid, False, None, reason=(
+                            "approval superseded" if st == "superseded"
+                            else "approval expired"))
+                    elif st == "denied":
+                        self.resolve_awaiting(sid, False, None,
+                                              reason="user denied")
+                    elif now_m > self._await_deadline.get(sid, now_m + 1):
+                        # approved/consumed but the result never arrived
+                        # (e.g. process restarted mid-run): do not retry.
+                        self.resolve_awaiting(sid, False, None,
+                                              reason="approval expired")
+                    continue
+                dl = self._await_deadline.setdefault(
+                    sid, now_m + _AWAIT_FALLBACK_SECONDS)
+                if now_m > dl:
+                    self.resolve_awaiting(sid, False, None,
+                                          reason="approval expired")
 
     async def _repair(self, step: dict, last_args: dict, error: str,
                       last_result: str | None = None) -> dict | None:

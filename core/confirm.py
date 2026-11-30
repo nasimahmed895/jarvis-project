@@ -36,15 +36,23 @@ WHAT BELONGS HERE AND WHAT DOES NOT
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from core import approval_queue as _aq
+
 # A pending confirmation is abandoned after this long. Chosen to outlast a
 # normal "hang on, let me look at the screen" pause without leaving a live
 # shutdown button sitting on the HUD for the rest of the day.
 TIMEOUT_SECONDS = 90.0
+
+# Sentinel the model-facing return value of request() starts with. The task
+# worker keys off it to park a step as 'awaiting_user' instead of 'done'.
+PENDING_SENTINEL = "[CONFIRMATION_PENDING]"
 
 
 @dataclass
@@ -54,6 +62,9 @@ class _Pending:
     detail:  str
     run:     Callable[[], str]
     at:      float
+    approval_id: Optional[int] = None
+    args_hash:   str = ""
+    queue:       object = None   # the queue that owns approval_id
 
 
 _pending: Optional[_Pending] = None
@@ -66,11 +77,78 @@ _hide_cb: Optional[Callable[[], None]] = None
 _log_cb:  Optional[Callable[[str], None]] = None
 _resolved_cb: Optional[Callable[[str, bool], None]] = None
 
+# Durable approval record (core/approval_queue.py). Optional and failure-safe:
+# when unavailable everything below behaves exactly as it did before the queue
+# existed — including failing closed.
+_UNSET = object()
+_queue_override = _UNSET
+_outcome_listeners: list[Callable[[dict], None]] = []
+
+# The worker step currently being dispatched (set via step_scope()). Lets a
+# request raised deep inside a tool be linked to the step that caused it.
+_step_ctx: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
+    "confirm_step_id", default=None)
+
 
 def bind(show, hide, log=None, resolved=None) -> None:
     """Wire this module to the HUD. Called once from main.py at startup."""
     global _show_cb, _hide_cb, _log_cb, _resolved_cb
     _show_cb, _hide_cb, _log_cb, _resolved_cb = show, hide, log, resolved
+
+
+def use_queue(queue) -> None:
+    """Use `queue` instead of the process default; None disables the queue."""
+    global _queue_override
+    _queue_override = queue
+
+
+def _q():
+    if _queue_override is not _UNSET:
+        return _queue_override
+    try:
+        return _aq.get_default()
+    except Exception:
+        return None
+
+
+def add_outcome_listener(cb: Callable[[dict], None]) -> None:
+    """Subscribe to the final outcome of every confirmation.
+
+    `cb(outcome)` gets {"approval_id", "key", "title", "status", "approved",
+    "result", "reason"}; status is one of done | error | denied | expired |
+    superseded. Called from whichever thread finished the request — the
+    subscriber must be thread-safe. core/worker.TaskWorker registers itself."""
+    if cb not in _outcome_listeners:
+        _outcome_listeners.append(cb)
+
+
+def remove_outcome_listener(cb: Callable[[dict], None]) -> None:
+    try:
+        _outcome_listeners.remove(cb)
+    except ValueError:
+        pass
+
+
+@contextlib.contextmanager
+def step_scope(step_id: Optional[int]):
+    """Mark requests raised inside this block as belonging to a worker step."""
+    tok = _step_ctx.set(step_id)
+    try:
+        yield
+    finally:
+        _step_ctx.reset(tok)
+
+
+def _emit(p: _Pending, status: str, *, approved: bool,
+          result: Optional[str] = None, reason: str = "") -> None:
+    outcome = {"approval_id": p.approval_id, "key": p.key, "title": p.title,
+               "status": status, "approved": approved, "result": result,
+               "reason": reason}
+    for cb in list(_outcome_listeners):
+        try:
+            cb(outcome)
+        except Exception as e:
+            _log(f"ERR: confirmation listener failed — {e}")
 
 
 def _log(msg: str) -> None:
@@ -81,12 +159,17 @@ def _log(msg: str) -> None:
             pass
 
 
-def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
+def request(key: str, title: str, detail: str, run: Callable[[], str],
+            *, category: Optional[str] = None, tool: Optional[str] = None,
+            args: Optional[dict] = None) -> str:
     """Park an irreversible action behind the on-screen gate.
 
     Returns the sentence the tool should hand back to the model — phrased as an
     instruction so the assistant asks the user out loud in their own language,
-    rather than reading an English string verbatim."""
+    rather than reading an English string verbatim.
+
+    `category`, `tool` and `args` are optional metadata for the durable queue;
+    when `args` is omitted the approval is bound to (key, title, detail)."""
     global _pending
 
     if _show_cb is None:
@@ -95,26 +178,59 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
         return (f"I cannot confirm '{title}' right now because the interface is "
                 f"not available, so I have not done it.")
 
+    p = _Pending(key=key, title=title, detail=detail, run=run,
+                 at=time.monotonic())
+    q = _q()
+    if q is not None:
+        try:
+            p.args_hash = _aq.hash_args(
+                args if args is not None
+                else {"key": key, "title": title, "detail": detail})
+            p.queue = q
+            p.approval_id = q.request(
+                category or "confirm", tool or key, summary=f"{title} — {detail}",
+                ttl=TIMEOUT_SECONDS, step_id=_step_ctx.get(),
+                args_hash=p.args_hash)
+        except Exception as e:
+            p.approval_id = None
+            _log(f"ERR: approval queue unavailable — {e}")
+
     with _lock:
-        _pending = _Pending(key=key, title=title, detail=detail,
-                            run=run, at=time.monotonic())
+        old, _pending = _pending, p
+
+    if old is not None:
+        # Never silent: the replaced request is recorded and announced.
+        if old.queue is not None and old.approval_id is not None:
+            try:
+                old.queue.supersede(old.approval_id)
+            except Exception:
+                pass
+        _log(f"SYS: Confirmation superseded — {old.title}")
+        _emit(old, "superseded", approved=False,
+              reason="approval superseded by a newer request")
 
     try:
         _show_cb(title, detail)
     except Exception as e:
         with _lock:
-            _pending = None
+            if _pending is p:
+                _pending = None
+        if q is not None and p.approval_id is not None:
+            try:
+                q.expire(p.approval_id)
+            except Exception:
+                pass
         return f"Could not ask for confirmation: {e}. Nothing was done."
 
     _log(f"SYS: Awaiting confirmation — {title}")
     return (
-        f"[CONFIRMATION_PENDING] I have put a confirmation on screen for: {title}. "
+        f"{PENDING_SENTINEL} I have put a confirmation on screen for: {title}. "
         f"Say ONE short sentence in the user's own language telling them you need "
         f"them to confirm it on the HUD before you do it. Do not claim it is done."
     )
 
 
-def resolve(accepted: bool) -> None:
+def resolve(accepted: bool, approver: str = "hud") -> None:
     """Called by the UI when the user presses CONFIRM or CANCEL.
 
     Runs the stored callable on a worker thread — this is invoked from the Qt
@@ -134,9 +250,30 @@ def resolve(accepted: bool) -> None:
     if p is None:
         return
 
+    q = p.queue if p.approval_id is not None else None
+
     if time.monotonic() - p.at > TIMEOUT_SECONDS:
         _log(f"SYS: Confirmation expired — {p.title}")
+        if q is not None:
+            try:
+                q.expire(p.approval_id)
+            except Exception:
+                pass
+        _emit(p, "expired", approved=False, reason="approval expired")
         return
+
+    if q is not None:
+        # Record the human decision. A row that is no longer pending (expired
+        # by the worker sweep, superseded, already decided) must not run.
+        try:
+            recorded = q.decide(p.approval_id, bool(accepted), approver)
+        except Exception as e:
+            _log(f"ERR: approval queue decide failed — {e}")
+            q, recorded = None, True   # queue broke: behave as before
+        if not recorded:
+            _log(f"SYS: Confirmation no longer valid — {p.title}")
+            _emit(p, "expired", approved=False, reason="approval expired")
+            return
 
     if _resolved_cb:
         try:
@@ -146,14 +283,30 @@ def resolve(accepted: bool) -> None:
 
     if not accepted:
         _log(f"SYS: Cancelled — {p.title}")
+        _emit(p, "denied", approved=False, reason="user denied")
         return
+
+    if q is not None:
+        # Single use, bound to the arguments recorded at request time.
+        try:
+            spent = q.consume(p.approval_id, p.args_hash)
+        except Exception as e:
+            _log(f"ERR: approval queue consume failed — {e}")
+            spent = True
+        if not spent:
+            _log(f"SYS: Approval already used or expired — {p.title}")
+            _emit(p, "expired", approved=False, reason="approval expired")
+            return
 
     def _worker():
         try:
             result = p.run() or "Done."
             _log(f"SYS: Confirmed — {p.title}. {result}")
+            _emit(p, "done", approved=True, result=str(result))
         except Exception as e:
             _log(f"ERR: {p.title} failed — {e}")
+            _emit(p, "error", approved=True,
+                  reason=f"{type(e).__name__}: {str(e)[:200]}")
 
     threading.Thread(target=_worker, daemon=True,
                      name=f"confirm-{p.key}").start()
@@ -173,3 +326,9 @@ def pending_title() -> str:
         if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
             return ""
         return _pending.title
+
+
+def pending_approval_id() -> Optional[int]:
+    """Queue id of the request currently on the HUD, if any."""
+    with _lock:
+        return _pending.approval_id if _pending is not None else None

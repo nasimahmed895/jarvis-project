@@ -43,3 +43,18 @@ def tmp_project(tmp_path: Path, monkeypatch) -> Path:
 
     monkeypatch.setattr(_mc, "_project_root", lambda: tmp_path)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _isolated_approval_queue(tmp_path_factory, monkeypatch):
+    """core.confirm / core.worker record approvals in a durable sqlite queue.
+    Point the process default at a throwaway file so no test ever creates or
+    mutates the real memory/approvals.sqlite."""
+    from core import approval_queue, confirm
+    db = tmp_path_factory.mktemp("approvals") / "approvals.sqlite"
+    monkeypatch.setenv("JARVIS_APPROVALS_DB", str(db))
+    approval_queue.reset_default()
+    confirm.use_queue(confirm._UNSET)
+    yield
+    approval_queue.reset_default()
+    confirm.use_queue(confirm._UNSET)
