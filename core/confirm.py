@@ -139,6 +139,16 @@ def step_scope(step_id: Optional[int]):
         _step_ctx.reset(tok)
 
 
+def in_autonomous_step() -> bool:
+    """True while code runs on behalf of a worker step (a delegated goal or a
+    planned task) rather than directly in the owner's live conversation.
+
+    Convenience switches such as trust mode must never apply here: nobody is
+    watching an autonomous step, so the only consent that counts is the one
+    the HUD collects for that exact action."""
+    return _step_ctx.get() is not None
+
+
 def _emit(p: _Pending, status: str, *, approved: bool,
           result: Optional[str] = None, reason: str = "") -> None:
     outcome = {"approval_id": p.approval_id, "key": p.key, "title": p.title,

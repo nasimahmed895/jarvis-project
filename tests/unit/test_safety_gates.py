@@ -96,7 +96,6 @@ def test_send_message_trust_mode_does_not_bypass(sm, unbound, monkeypatch):
 
 def test_shell_fails_closed_when_unbound(unbound, monkeypatch):
     from actions import shell as mod
-    monkeypatch.setattr(mod, "_trust", lambda: False)
     ran = []
     monkeypatch.setattr(mod, "_run_cmd", lambda *a, **k: ran.append(a) or "ran")
     out = mod.shell({"command": "echo hi"})
@@ -106,7 +105,6 @@ def test_shell_fails_closed_when_unbound(unbound, monkeypatch):
 
 def test_shell_bound_confirm_and_deny(bound, monkeypatch):
     from actions import shell as mod
-    monkeypatch.setattr(mod, "_trust", lambda: False)
     done = threading.Event()
     ran = []
     monkeypatch.setattr(mod, "_run_cmd",
@@ -122,18 +120,20 @@ def test_shell_bound_confirm_and_deny(bound, monkeypatch):
     assert not done.wait(timeout=0.3) and ran == []
 
 
-def test_shell_trust_mode_semantics_unchanged(unbound, monkeypatch):
+def test_shell_trust_mode_does_not_bypass(unbound, monkeypatch):
+    """Cycle 2: trust mode used to run shell with no confirmation."""
     from actions import shell as mod
-    monkeypatch.setattr(mod, "_trust", lambda: True)
-    monkeypatch.setattr(mod, "_run_cmd", lambda *a, **k: "ran")
-    assert mod.shell({"command": "echo hi"}) == "ran"
+    monkeypatch.setattr("actions.browser_control._trust_me", lambda: True)
+    ran = []
+    monkeypatch.setattr(mod, "_run_cmd", lambda *a, **k: ran.append(a) or "ran")
+    assert "refused" in mod.shell({"command": "echo hi"})
+    assert ran == []
 
 
 # ── python_exec ──────────────────────────────────────────────────────────────
 
 def test_python_exec_fails_closed_when_unbound(unbound, monkeypatch):
     from actions import python_exec as mod
-    monkeypatch.setattr(mod, "_trust", lambda: False)
     ran = []
     monkeypatch.setattr(mod, "_run", lambda *a, **k: ran.append(a) or "ran")
     out = mod.python_exec({"code": "print(1)"})
@@ -142,7 +142,6 @@ def test_python_exec_fails_closed_when_unbound(unbound, monkeypatch):
 
 def test_python_exec_bound_confirm_and_deny(bound, monkeypatch):
     from actions import python_exec as mod
-    monkeypatch.setattr(mod, "_trust", lambda: False)
     done = threading.Event()
     ran = []
     monkeypatch.setattr(mod, "_run",
@@ -163,7 +162,6 @@ def test_python_exec_bound_confirm_and_deny(bound, monkeypatch):
 def mail(monkeypatch):
     from actions import email_manager as mod
     from actions import _mac_apps as ap
-    monkeypatch.setattr(mod, "_trust", lambda: False)
     monkeypatch.setattr(mod.platform, "system", lambda: "Darwin")
     sent = []
     done = threading.Event()

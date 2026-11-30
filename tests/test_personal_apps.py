@@ -93,17 +93,17 @@ class EmailTests(unittest.TestCase):
         self.assertIn("provide",
                       email_manager({"action": "send"}))
 
-    @mock.patch("actions.email_manager._trust", return_value=True)
+    @mock.patch("actions.browser_control._trust_me", return_value=True)
     @mock.patch("actions._mac_apps.mail_compose",
                 return_value="Email sent to x@y.com: Hi")
-    def test_send_bypasses_gate_with_trust(self, compose, _t):
+    def test_send_does_not_bypass_gate_with_trust(self, compose, _t):
+        """Cycle 2: trust mode no longer skips the send confirmation."""
         out = email_manager({
             "action": "send", "to": "x@y.com",
             "subject": "Hi", "body": "msg",
         })
-        compose.assert_called_once()
-        self.assertEqual(compose.call_args.kwargs.get("send"), True)
-        self.assertIn("sent", out)
+        compose.assert_not_called()
+        self.assertIn("refused", out)
 
 
 if __name__ == "__main__":

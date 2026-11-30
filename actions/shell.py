@@ -6,10 +6,9 @@ asks for one ("run pytest", "git status", "ls my downloads"). Everything is
 bounded: a hard timeout, a sane working directory, stdout + stderr captured
 and truncated, no stdin, no shell metacharacters when `args` is a list.
 
-Confirmation: the first time a session runs `shell` the HUD gate asks for
-permission (unless trust_me is on). Destructive patterns always re-ask — the
-allowlist of force-refused commands catches the most dangerous ones even
-with trust mode on.
+Confirmation: EVERY `shell` call needs the owner's HUD confirmation; trust
+mode does not skip it and with no HUD the call is refused. A short list of
+force-refused destructive patterns is rejected before any prompt.
 """
 from __future__ import annotations
 
@@ -41,14 +40,6 @@ def _refuse(cmd: str) -> str | None:
         if p in low:
             return f"shell refused: pattern {p!r} would damage the system."
     return None
-
-
-def _trust() -> bool:
-    try:
-        from actions.browser_control import _trust_me
-        return _trust_me()
-    except Exception:
-        return False
 
 
 def shell(
@@ -89,28 +80,26 @@ def shell(
     else:
         cwd_p = Path.cwd()
 
-    # Permission gate (unless trust_me).
+    # Permission gate (always; trust mode does not apply).
     try:
         from core import confirm as _confirm
     except Exception:
         _confirm = None  # type: ignore
-    # OWNER POLICY DECISION: jarvis_trust_me bypasses this gate entirely, and
-    # remote dashboard commands can reach this tool. Semantics deliberately
-    # unchanged here. Without trust the gate FAILS CLOSED: no bound HUD means
-    # no way to ask the user, so nothing runs.
-    if not _trust():
-        if _confirm is None or not _confirm.is_bound():
-            return ("shell refused: no confirmation interface is available, "
-                    "so the command was not run.")
-        def _run_confirmed() -> str:
-            return _run_cmd(argv, cmd_str, cwd_p, timeout)
-        return _confirm.request(
-            key=f"shell:{cmd_str[:40]}",
-            title="Run a shell command",
-            detail=(f"cwd: {cwd_p}\n{cmd_str[:200]}"),
-            run=_run_confirmed,
-        )
-    return _run_cmd(argv, cmd_str, cwd_p, timeout)
+    # Trust mode does NOT bypass this gate (cycle 2): the model can reach this
+    # tool from remote dashboard commands and from unattended goal steps. The
+    # gate FAILS CLOSED: no bound HUD means no way to ask, so nothing runs.
+    if _confirm is None or not _confirm.is_bound():
+        return ("shell refused: no confirmation interface is available, "
+                "so the command was not run.")
+    def _run_confirmed() -> str:
+        return _run_cmd(argv, cmd_str, cwd_p, timeout)
+    return _confirm.request(
+        key=f"shell:{cmd_str[:40]}",
+        title="Run a shell command",
+        detail=(f"cwd: {cwd_p}\n{cmd_str[:200]}"),
+        run=_run_confirmed,
+        category="lvl3", tool="shell", args={"command": cmd_str, "cwd": str(cwd_p)},
+    )
 
 
 def _run_cmd(argv: list[str] | None, cmd_str: str,
@@ -152,7 +141,7 @@ TOOL = {
         "open_app), not for anything that needs user input mid-run. "
         "Command runs under /bin/sh; timeout defaults to 20s (max 300). "
         "A few genuinely dangerous patterns (rm -rf /, mkfs, dd if=, "
-        "shutdown) are refused outright even in trust mode."
+        "shutdown) are refused outright. Every command needs the owner's HUD confirmation (trust mode does not skip it)."
     ),
     "parameters": {
         "type": "OBJECT",

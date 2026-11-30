@@ -2,7 +2,7 @@
 Email manager — macOS Mail.app via AppleScript.
 
 Reads inbox, summarises a message, drafts or sends an outgoing message.
-Sending is gated by `_gate_sensitive` (or trust mode): a single confirmation
+Sending is always gated (trust mode does not skip it): a single confirmation
 on the HUD before any real send. Compose-only (visible=true, no send) is
 always safe.
 """
@@ -10,14 +10,6 @@ from __future__ import annotations
 
 import platform
 from typing import Any
-
-
-def _trust() -> bool:
-    try:
-        from actions.browser_control import _trust_me
-        return _trust_me()
-    except Exception:
-        return False
 
 
 def email_manager(
@@ -94,10 +86,8 @@ def email_manager(
                 return _ap.mail_compose(to=to, subject=subject, body=body,
                                          cc=cc, send=True)
 
-            # OWNER POLICY DECISION: trust mode bypasses this gate (semantics
-            # unchanged). Otherwise FAIL CLOSED when no HUD is bound.
-            if _trust():
-                return _do_send()
+            # Trust mode does NOT bypass this gate (cycle 2). FAIL CLOSED when
+            # no HUD is bound.
             try:
                 from core import confirm as _confirm
             except Exception:
@@ -130,7 +120,7 @@ TOOL = {
         "'list' summarises recent messages (unread_only=true to filter); "
         "'read' pulls the full body of one id from that list; 'compose' "
         "opens a draft window for review; 'send' actually sends — this "
-        "goes through the HUD confirmation gate unless trust_me is on. "
+        "always goes through the HUD confirmation gate (trust mode does not skip it). "
         "ALWAYS use 'list' first to get real ids before calling 'read'; "
         "never invent an id. For addresses, call contacts_manager to look "
         "up a name rather than guessing an address."

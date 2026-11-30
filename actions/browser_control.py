@@ -35,15 +35,31 @@ except Exception:
 
 
 # Trust mode is a per-user "this is MY assistant on MY machine" opt-in. When
-# the config flag is set, "may I access your browser?" and "may I watch your
-# camera?" style gates auto-grant. Genuinely destructive actions (quitting
-# the user's running Chrome, submitting a form with their data, powering the
-# machine off) KEEP asking — trust mode is a convenience switch, not a way to
-# surrender those.
+# the config flag is set, ONLY the first-touch consent prompts auto-grant:
+# "may I access your browser?" and "may I watch your camera/screen?".
+#
+# It is a CONSENT-ONLY switch. It never skips the HUD confirmation for anything
+# that acts: shell, python_exec, email send, send_message, form fills, payments,
+# deletions all keep asking. Three further rules close the escalation paths
+# (cycle 2):
+#   * the model cannot switch it on: `trust_me on` and `trust_site` themselves
+#     need a HUD confirmation (fail closed with no HUD);
+#   * it is ignored inside worker steps (delegated goals, planned tasks) where
+#     nobody is watching;
+#   * only turning it OFF is free.
 _TRUST_CFG_KEY = "jarvis_trust_me"
 
 
+def _autonomous() -> bool:
+    try:
+        return bool(_confirm is not None and _confirm.in_autonomous_step())
+    except Exception:
+        return False
+
+
 def _trust_me() -> bool:
+    if _autonomous():
+        return False
     try:
         from actions.screen_processor import _load_config
         return bool(_load_config().get(_TRUST_CFG_KEY, False))
@@ -92,7 +108,10 @@ def _host_from_url(url: str | None) -> str:
 
 
 def _is_scoped_trusted() -> bool:
-    """True when the current browser's active URL host is on the allowlist."""
+    """True when the current browser's active URL host is on the allowlist.
+    Never true inside a worker step (see the trust-mode note above)."""
+    if _autonomous():
+        return False
     try:
         from actions import _mac_chrome as _mc
         if not _mc.available() or not _mc.is_running("chrome"):
@@ -2237,6 +2256,19 @@ _NO_CONSENT_ACTIONS = {
 _SENSITIVE_ACTIONS = {"fill_form", "download"}
 
 
+def _gate_trust_change(key: str, title: str, detail: str,
+                       run: Callable[[], str]) -> str:
+    """Widening trust is itself an action the owner must approve on the HUD.
+    The model can ask for it; it can never grant it to itself."""
+    if _autonomous():
+        return ("Trust settings cannot be changed from an unattended step. "
+                "Nothing was changed.")
+    if _confirm is None or not _confirm.is_bound():
+        return ("Trust change refused: no confirmation interface is "
+                "available, so nothing was changed.")
+    return _confirm.request(key=key, title=title, detail=detail, run=run)
+
+
 def _gate_permission(browser: str | None, action: str,
                      parameters: dict) -> str | None:
     """
@@ -2260,6 +2292,10 @@ def _gate_permission(browser: str | None, action: str,
         _registry.grant(name)
         return None
     if _confirm is None or not _confirm.is_bound():
+        if _autonomous():
+            # An unattended worker step must not self-grant browser access.
+            return ("Browser access refused: no confirmation interface is "
+                    "available for this unattended step, so nothing was done.")
         # No HUD bound (headless / test harness). Grant implicitly rather than
         # jamming the assistant.
         _registry.grant(name)
@@ -2283,11 +2319,12 @@ def _gate_sensitive(action: str, parameters: dict,
     """Park a sensitive action behind the HUD banner. Returns the sentence
     the model should speak while the user confirms.
 
-    Trust mode skips the gate: filling a form is not submitting it (we type
-    into inputs, the user still clicks Send), so trust_me=True is explicit
-    permission to do that without a confirmation each time. A separate 'submit'
-    action would gate on its own if we ever add one."""
-    if _trust_me() or _is_scoped_trusted():
+    Global trust mode does NOT skip this gate (cycle 2): form fills put the
+    owner's stored personal details into a third-party page and downloads
+    bring in files, so both keep asking. Only a per-host allowlist entry the
+    owner approved on the HUD (`trust_site`) skips it, and never inside a
+    worker step."""
+    if _is_scoped_trusted():
         return run()
     if _confirm is None or not _confirm.is_bound():
         return (f"Browser {action} refused: no confirmation interface is "
@@ -2641,10 +2678,15 @@ def browser_control(
         if not host:
             result = "Specify 'host' (e.g. rootdevs.com or *.example.com)."
         else:
-            hs = _scoped_trust_hosts()
-            hs.add(host)
-            _save_scoped_trust(hs)
-            result = f"Trusted {host} — form fills won't ask for confirmation there."
+            def _do_trust_site(h=host) -> str:
+                hs = _scoped_trust_hosts()
+                hs.add(h)
+                _save_scoped_trust(hs)
+                return f"Trusted {h} — form fills won't ask for confirmation there."
+            result = _gate_trust_change(
+                f"trust-site-{host}", f"Stop asking before filling forms on {host}",
+                f"Allow form fills on {host} without a confirmation each time?",
+                _do_trust_site)
         _log(player, result)
         return result
 
@@ -2703,11 +2745,16 @@ def browser_control(
     if action == "trust_me":
         sub = (params.get("mode") or params.get("state") or "status").lower().strip()
         if sub in ("on", "enable", "true", "yes"):
-            _set_trust(True)
-            result = ("Trust mode on. I'll stop asking you for permission "
-                      "before touching your browser or camera. Destructive "
-                      "actions (closing your Chrome, submitting forms, "
-                      "shutting down) will still ask.")
+            def _do_trust_on() -> str:
+                _set_trust(True)
+                return ("Trust mode on. I'll stop asking you for permission "
+                        "before touching your browser or camera. Everything "
+                        "that acts (shell, code, email, messages, form fills, "
+                        "payments, deletions) will still ask.")
+            result = _gate_trust_change(
+                "trust-me-on", "Turn on trust mode",
+                "Skip the first-touch browser/camera/screen consent prompts? "
+                "Actions that change things will still ask.", _do_trust_on)
         elif sub in ("off", "disable", "false", "no"):
             _set_trust(False)
             result = "Trust mode off. I'll ask before accessing your browser or camera."

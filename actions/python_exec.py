@@ -7,7 +7,7 @@ so a bad snippet cannot wreck JARVIS: we do not share the live process
 memory, and we kill the subprocess at the deadline.
 
 Not a REPL — each call is a fresh process. For persistent state, write to a
-file. Same hard-refusal patterns and trust gate as `shell`.
+file. Same hard-refusal patterns and HUD gate as `shell` (trust mode does not skip it).
 """
 from __future__ import annotations
 
@@ -39,14 +39,6 @@ def _refuse(code: str) -> str | None:
     return None
 
 
-def _trust() -> bool:
-    try:
-        from actions.browser_control import _trust_me
-        return _trust_me()
-    except Exception:
-        return False
-
-
 def python_exec(
     parameters:    dict | None = None,
     response: Any = None,
@@ -68,27 +60,26 @@ def python_exec(
         timeout = _DEFAULT_TIMEOUT
     timeout = max(1.0, min(_MAX_TIMEOUT, timeout))
 
-    # Permission gate (unless trust_me).
+    # Permission gate (always; trust mode does not apply).
     try:
         from core import confirm as _confirm
     except Exception:
         _confirm = None  # type: ignore
-    # OWNER POLICY DECISION: jarvis_trust_me bypasses this gate (semantics
-    # unchanged). Without trust the gate FAILS CLOSED when no HUD is bound.
-    if not _trust():
-        if _confirm is None or not _confirm.is_bound():
-            return ("python_exec refused: no confirmation interface is "
-                    "available, so the code was not run.")
-        def _run_confirmed() -> str:
-            return _run(code, timeout)
-        preview = code if len(code) < 240 else code[:240] + "…"
-        return _confirm.request(
-            key=f"python:{hash(code) & 0xffff}",
-            title="Run a Python snippet",
-            detail=preview,
-            run=_run_confirmed,
-        )
-    return _run(code, timeout)
+    # Trust mode does NOT bypass this gate (cycle 2). FAILS CLOSED when no HUD
+    # is bound.
+    if _confirm is None or not _confirm.is_bound():
+        return ("python_exec refused: no confirmation interface is "
+                "available, so the code was not run.")
+    def _run_confirmed() -> str:
+        return _run(code, timeout)
+    preview = code if len(code) < 240 else code[:240] + "…"
+    return _confirm.request(
+        key=f"python:{hash(code) & 0xffff}",
+        title="Run a Python snippet",
+        detail=preview,
+        run=_run_confirmed,
+        category="lvl3", tool="python_exec", args={"code": code},
+    )
 
 
 def _run(code: str, timeout: float) -> str:
@@ -128,8 +119,8 @@ TOOL = {
         "known file, calling a library you installed. Not a REPL — state "
         "does not persist between calls; write to a file if you need "
         "continuity. Timeout defaults to 15s (max 120). Pre-blocks a few "
-        "classic footguns (`rm -rf /`, `while True: pass`, etc.) even in "
-        "trust mode."
+        "classic footguns (`rm -rf /`, `while True: pass`, etc.). "
+        "Every run needs the owner's HUD confirmation."
     ),
     "parameters": {
         "type": "OBJECT",
