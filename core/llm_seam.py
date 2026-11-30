@@ -106,8 +106,17 @@ class RouterBackend:
     @property
     def router(self):
         if self._router is None:
-            from core.providers import build_default_router
-            self._router = build_default_router()
+            # The SHARED app router (core.providers.runtime) resolves the
+            # app's own Gemini key (keychain / config) as well as env keys; a
+            # private env-only router could not see it (Phase 3 finding).
+            try:
+                from core.providers import runtime as _rt
+                self._router = _rt.get_router()
+            except Exception:
+                self._router = None
+            if self._router is None:
+                from core.providers import build_default_router
+                self._router = build_default_router()
         return self._router
 
     def _chat(self, prompt, tier, system, timeout_ms, json_mode) -> str:
@@ -146,11 +155,31 @@ def set_backend(backend: Optional[Backend]) -> None:
     _override = backend
 
 
+def _keyed_provider_count() -> int:
+    try:
+        from core.providers import runtime as _rt
+        env = _rt._env_fn or _rt.app_env(None)
+    except Exception:
+        return 0
+    n = 0
+    for var in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        try:
+            if (env(var) or "").strip():
+                n += 1
+        except Exception:
+            pass
+    return n
+
+
 def router_enabled() -> bool:
-    """True only when config/providers.json sets use_router_for_agents=true."""
+    """Explicit config/providers.json use_router_for_agents wins; otherwise
+    automatic: the router when two or more providers have a key."""
     try:
         from core.providers.config import load_config
-        return bool(load_config().use_router_for_agents)
+        flag = load_config().use_router_for_agents
+        if flag is not None:
+            return bool(flag)
+        return _keyed_provider_count() >= 2
     except Exception:
         return False
 

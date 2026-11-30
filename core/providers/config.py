@@ -39,9 +39,11 @@ class ProviderConfig:
     max_attempts: int = 3
     timeouts: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_TIMEOUTS))
     cooldowns: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_COOLDOWNS))
-    # Opt-in: route the agent stack's LLM calls (planner, goals) via the router
-    # instead of core.gemini. Off by default so behaviour is unchanged.
-    use_router_for_agents: bool = False
+    # Route the agent stack's LLM calls (planner, goals) via the router instead
+    # of core.gemini. None = automatic (Phase 3 / P3.8): on when two or more
+    # providers have a key (failover + independent judge), else off. An
+    # explicit true/false in config/providers.json always wins.
+    use_router_for_agents: Optional[bool] = None
     warnings: list[str] = field(default_factory=list)
 
     def is_enabled(self, name: str) -> bool:

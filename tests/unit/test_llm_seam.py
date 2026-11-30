@@ -24,9 +24,10 @@ def _flag(monkeypatch, value):
                         lambda path=None: ProviderConfig(use_router_for_agents=value))
 
 
-def test_flag_default_off_in_config_and_example():
-    assert ProviderConfig().use_router_for_agents is False
-    assert parse_config({}).use_router_for_agents is False
+def test_flag_default_is_automatic_and_example_is_explicit_off():
+    # Phase 3 / P3.8: unset = automatic (router when >= 2 providers have keys)
+    assert ProviderConfig().use_router_for_agents is None
+    assert parse_config({}).use_router_for_agents is None
     ex = load_config(load_config.__globals__["DEFAULT_CONFIG_PATH"].with_name("providers.example.json"))
     assert ex.use_router_for_agents is False and ex.warnings == []
 
@@ -34,7 +35,7 @@ def test_flag_default_off_in_config_and_example():
 def test_flag_parse_and_bad_value_warns():
     assert parse_config({"use_router_for_agents": True}).use_router_for_agents is True
     cfg = parse_config({"use_router_for_agents": "yes"})
-    assert cfg.use_router_for_agents is False and any("use_router_for_agents" in w for w in cfg.warnings)
+    assert cfg.use_router_for_agents is None and any("use_router_for_agents" in w for w in cfg.warnings)
 
 
 def test_default_backend_is_gemini_when_flag_off(monkeypatch):
@@ -43,9 +44,29 @@ def test_default_backend_is_gemini_when_flag_off(monkeypatch):
     assert llm_seam.router_enabled() is False
 
 
-def test_missing_config_file_means_gemini(monkeypatch, tmp_path):
+def test_missing_config_file_means_gemini_with_a_single_provider(monkeypatch, tmp_path):
     monkeypatch.setattr("core.providers.config.DEFAULT_CONFIG_PATH", tmp_path / "nope.json")
+    for v in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
     assert isinstance(llm_seam.get_backend(), llm_seam.GeminiBackend)
+
+
+def test_automatic_router_when_two_providers_have_keys(monkeypatch, tmp_path):
+    monkeypatch.setattr("core.providers.config.DEFAULT_CONFIG_PATH", tmp_path / "nope.json")
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    monkeypatch.setattr(llm_seam, "_router_backend", None)
+    assert llm_seam.router_enabled() is True
+    _flag(monkeypatch, False)                               # explicit owner choice wins
+    assert llm_seam.router_enabled() is False
+
+
+def test_seam_router_is_the_shared_app_router(monkeypatch):
+    from core.providers import runtime
+    sentinel = object()
+    monkeypatch.setattr(runtime, "get_router", lambda: sentinel)
+    assert llm_seam.RouterBackend().router is sentinel
 
 
 def test_flag_on_selects_router_backend(monkeypatch):
