@@ -315,7 +315,7 @@ def test_e_gated_step_parks_then_completes_on_approval(env):
     assert not_completed(env.runner.report(run.id))
     assert tasks.get_task(tid)["status"] == "running"
 
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     done = env.wait_closed(run.id)
     assert done.status == "completed" and env.target.read_text() == "hello world"
     rep = env.runner.report(run.id)
@@ -435,7 +435,7 @@ def test_g_reconcile_leaves_runs_with_a_waiting_task_executing(env):
     _park(env, run)
     assert env.runner.reconcile() == []
     assert env.store.get(run.id).status == "executing"
-    confirm.resolve(True)                       # resolve so the worker thread can wind down
+    confirm.resolve(True, token=confirm.pending_token())                       # resolve so the worker thread can wind down
     wait_until(lambda: tasks.get_task(run.task_ids[0])["status"] == "done", what="task done")
     assert env.runner.reconcile() == [run.id]
     assert env.store.get(run.id).status == "completed"

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import secrets as _secrets
 import threading
 import time
 from dataclasses import dataclass
@@ -66,6 +67,7 @@ class _Pending:
     args_hash:   str = ""
     queue:       object = None   # the queue that owns approval_id
     step_id:     Optional[int] = None   # worker step that raised it (re-applied when run() executes)
+    token:       str = ""               # binds a HUD answer to THIS request (Phase 0 / C4)
 
 
 _pending: Optional[_Pending] = None
@@ -77,6 +79,11 @@ _show_cb: Optional[Callable[[str, str], None]] = None
 _hide_cb: Optional[Callable[[], None]] = None
 _log_cb:  Optional[Callable[[str], None]] = None
 _resolved_cb: Optional[Callable[[str, bool], None]] = None
+_show_takes_token = False
+
+# Who may approve. Only the on-screen HUD can say yes; the durable queue's
+# other approver names ("dashboard", "user") are not accepted here.
+HUMAN_APPROVERS = frozenset({"hud"})
 
 # Durable approval record (core/approval_queue.py). Optional and failure-safe:
 # when unavailable everything below behaves exactly as it did before the queue
@@ -93,8 +100,17 @@ _step_ctx: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
 
 def bind(show, hide, log=None, resolved=None) -> None:
     """Wire this module to the HUD. Called once from main.py at startup."""
-    global _show_cb, _hide_cb, _log_cb, _resolved_cb
+    global _show_cb, _hide_cb, _log_cb, _resolved_cb, _show_takes_token
     _show_cb, _hide_cb, _log_cb, _resolved_cb = show, hide, log, resolved
+    _show_takes_token = False
+    if show is not None:
+        try:
+            import inspect
+            params = inspect.signature(show).parameters
+            _show_takes_token = "token" in params or any(
+                p.kind is p.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            _show_takes_token = False
 
 
 def use_queue(queue) -> None:
@@ -211,7 +227,8 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
                 f"was not requested.")
 
     p = _Pending(key=key, title=title, detail=detail, run=run,
-                 at=time.monotonic(), step_id=step_id)
+                 at=time.monotonic(), step_id=step_id,
+                 token=_secrets.token_urlsafe(16))
     q = _q()
     if q is not None:
         try:
@@ -242,7 +259,10 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
               reason="approval superseded by a newer request")
 
     try:
-        _show_cb(title, detail)
+        if _show_takes_token:
+            _show_cb(title, detail, token=p.token)   # banner carries its request's token
+        else:
+            _show_cb(title, detail)
     except Exception as e:
         with _lock:
             if _pending is p:
@@ -262,16 +282,69 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
     )
 
 
-def resolve(accepted: bool, approver: str = "hud") -> None:
+def _reject_accept(p: "_Pending", reason: str, provenance: str) -> None:
+    """An accept that cannot be attributed to the owner. The request stays
+    pending (the human can still answer it) and the attempt is audited."""
+    _log(f"SYS: Approval click rejected — {reason}. Confirm it yourself on the HUD.")
+    try:
+        from core import policy as _policy
+        _policy.audit("approval_rejected", reason=reason, provenance=provenance,
+                      title=p.title, approval_id=p.approval_id)
+    except Exception:
+        pass
+
+
+def resolve(accepted: bool, approver: str = "hud", *, token: Optional[str] = None,
+            provenance: str = "unknown") -> bool:
     """Called by the UI when the user presses CONFIRM or CANCEL.
 
     Runs the stored callable on a worker thread — this is invoked from the Qt
     thread, and shutting the machine down from inside a button handler would
-    freeze the interface on its way out."""
+    freeze the interface on its way out.
+
+    Phase 0 / C4 — a click is not proof of a human:
+      * `token` must be the token of the request the banner was raised for;
+        a stale or mismatched answer (accept OR cancel) is ignored.
+      * An ACCEPT additionally needs approver "hud", a token, a click whose
+        native provenance is not this process ("synthetic"), and no JARVIS
+        automation input in the quiet window (core.input_guard).
+      A rejected accept leaves the request pending. Returns True when the
+      answer was applied."""
     global _pending
 
+    stale = False
+    rejected = None
     with _lock:
-        p, _pending = _pending, None
+        p = _pending
+        if p is not None and token is not None and token != p.token:
+            p, stale = None, True             # answer for a banner that is gone
+        if p is not None and accepted:
+            why = None
+            if approver not in HUMAN_APPROVERS:
+                why = f"approver '{approver}' cannot approve"
+            elif token is None:
+                why = "answer is not bound to the on-screen request"
+            elif provenance == "synthetic":
+                why = "the click was generated by JARVIS itself"
+            else:
+                try:
+                    from core import input_guard as _ig
+                    ok, reason = _ig.human_input_plausible()
+                    if not ok:
+                        why = reason
+                except Exception:
+                    pass
+            if why is not None:
+                rejected, p = (p, why), None
+        if p is not None:
+            _pending = None                   # claimed: exactly one answer wins
+
+    if rejected is not None:
+        _reject_accept(rejected[0], rejected[1], provenance)
+        return False
+    if stale:
+        _log("SYS: Ignored an answer for a confirmation that is no longer on screen.")
+        return False
 
     if _hide_cb:
         try:
@@ -280,7 +353,7 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
             pass
 
     if p is None:
-        return
+        return False
 
     q = p.queue if p.approval_id is not None else None
 
@@ -292,7 +365,7 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
             except Exception:
                 pass
         _emit(p, "expired", approved=False, reason="approval expired")
-        return
+        return False
 
     if q is not None:
         # Record the human decision. A row that is no longer pending (expired
@@ -308,7 +381,7 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
         if not recorded:
             _log(f"SYS: Confirmation no longer valid — {p.title}")
             _emit(p, "expired", approved=False, reason="approval expired")
-            return
+            return False
 
     if _resolved_cb:
         try:
@@ -319,7 +392,7 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
     if not accepted:
         _log(f"SYS: Cancelled — {p.title}")
         _emit(p, "denied", approved=False, reason="user denied")
-        return
+        return True
 
     if q is not None:
         # Single use, bound to the arguments recorded at request time.
@@ -331,7 +404,7 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
         if not spent:
             _log(f"SYS: Approval already used or expired — {p.title}")
             _emit(p, "expired", approved=False, reason="approval expired")
-            return
+            return False
 
     def _worker():
         try:
@@ -349,6 +422,7 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
 
     threading.Thread(target=_worker, daemon=True,
                      name=f"confirm-{p.key}").start()
+    return True
 
 
 def revoke_approvals(approval_ids, reason: str = "cancelled") -> list:
@@ -422,6 +496,13 @@ def pending_title() -> str:
         if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
             return ""
         return _pending.title
+
+
+def pending_token() -> str:
+    """Token of the request currently on the HUD ('' when none). The HUD gets
+    it with the banner; tests use it to answer the way the HUD does."""
+    with _lock:
+        return _pending.token if _pending is not None else ""
 
 
 def pending_approval_id() -> Optional[int]:

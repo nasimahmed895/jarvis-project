@@ -3007,6 +3007,18 @@ class JarvisLive:
             log  = self.ui.write_log,
             resolved = self._on_confirmation_resolved,
         )
+        # Phase 0 / C4: JARVIS's own synthetic input (pyautogui, osascript UI
+        # scripting) is fenced off while a confirmation is on screen, and an
+        # accept right after automated input is rejected (core/input_guard).
+        try:
+            from core import input_guard
+            _ig = input_guard.install()
+            startup_status.record(
+                "click_spoof_guard",
+                startup_status.OK if all(_ig.values()) else startup_status.DEGRADED,
+                "" if all(_ig.values()) else f"partial: {_ig}")
+        except Exception as e:
+            startup_status.record_exception("click_spoof_guard", e)
         set_trim_notifier(self.ui.write_log)
 
         # Tell the device picker the exact rates the streams open at, from the

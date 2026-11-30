@@ -150,12 +150,12 @@ def test_approved_action_runs_once_with_exact_args(loop, hud, q):
     h, ran = mk(loop)
     live(h, loop, MCP_TOOL, {"path": "/tmp/x"})
     aid = confirm.pending_approval_id()
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     (o,) = wait_outcome(hud)
     assert o["status"] == "done" and o["result"] == "written"
     assert ran == [{"path": "/tmp/x"}]
     assert q.get(aid)["status"] == "consumed"
-    confirm.resolve(True)                                     # duplicate click
+    confirm.resolve(True, token=confirm.pending_token())                                     # duplicate click
     time.sleep(0.1)
     assert ran == [{"path": "/tmp/x"}]
 
@@ -173,7 +173,7 @@ def test_expired_approval_cannot_be_used(loop, hud, monkeypatch):
     h, ran = mk(loop)
     live(h, loop, MCP_TOOL, {"path": "/tmp/x"})
     confirm._pending.at -= confirm.TIMEOUT_SECONDS + 1
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert wait_outcome(hud)[0]["status"] == "expired"
     time.sleep(0.1)
     assert ran == []
@@ -184,7 +184,7 @@ def test_revoked_approval_cannot_be_used(loop, hud):
     live(h, loop, MCP_TOOL, {"path": "/tmp/x"})
     aid = confirm.pending_approval_id()
     assert confirm.revoke_approvals([aid], reason="owner revoked") == [aid]
-    confirm.resolve(True)                                     # late click
+    confirm.resolve(True, token=confirm.pending_token())                                     # late click
     time.sleep(0.1)
     assert ran == []
 
@@ -193,7 +193,7 @@ def test_lvl3_native_action_without_module_gate_is_gated_centrally(loop, hud):
     h, ran = mk(loop)
     out = live(h, loop, "file_controller", {"action": "delete", "path": "~/Documents/a.txt"})
     assert out.startswith(confirm.PENDING_SENTINEL) and ran == []
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert wait_outcome(hud)[0]["status"] == "done"
     assert ran == [{"action": "delete", "path": "~/Documents/a.txt"}]
 
@@ -237,7 +237,7 @@ def test_worker_mcp_and_plugin_calls_park_awaiting_user(loop, hud):
     h, ran = mk(loop)
     assert worker(h, loop, MCP_TOOL, {"path": "/a"}, step_id=7).startswith(confirm.PENDING_SENTINEL)
     assert ran == []
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert wait_outcome(hud)[0]["status"] == "done" and ran == [{"path": "/a"}]
 
 
@@ -284,7 +284,7 @@ def test_args_mutated_after_request_do_not_reach_the_tool(loop, hud):
     a = {"path": "/tmp/x", "opts": {"force": False}}
     live(h, loop, MCP_TOOL, a)
     a["opts"]["force"] = True                                  # caller mutates its dict
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     wait_outcome(hud)
     assert ran == [{"path": "/tmp/x", "opts": {"force": False}}]
 
@@ -296,7 +296,7 @@ def test_concurrent_approval_attempts_execute_once(loop, hud):
 
     def click():
         b.wait()
-        confirm.resolve(True)
+        confirm.resolve(True, token=confirm.pending_token())
     ts = [threading.Thread(target=click) for _ in range(10)]
     for t in ts:
         t.start()
@@ -311,7 +311,7 @@ def test_queue_failure_fails_closed(loop, hud, q, monkeypatch):
     h, ran = mk(loop)
     live(h, loop, MCP_TOOL, {"path": "/q"})
     monkeypatch.setattr(q, "decide", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db")))
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     time.sleep(0.2)
     assert ran == []
 
@@ -321,7 +321,7 @@ def test_audit_log_records_decisions_without_argument_values(loop, hud):
     h, ran = mk(loop)
     live(h, loop, "web_search", {"query": "my secret diagnosis"})
     live(h, loop, MCP_TOOL, {"text": "password=hunter2"})
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     wait_outcome(hud)
     lines = [json.loads(l) for l in policy.AUDIT_PATH.read_text().splitlines()]
     events = [(l["event"], l.get("decision")) for l in lines]

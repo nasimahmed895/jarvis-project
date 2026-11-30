@@ -32,7 +32,7 @@ def bound(monkeypatch):
 
 
 def _resolve_and_wait(accepted: bool, done: threading.Event | None = None):
-    confirm.resolve(accepted)
+    confirm.resolve(accepted, token=confirm.pending_token())
     if done is not None:
         assert done.wait(timeout=2)
 

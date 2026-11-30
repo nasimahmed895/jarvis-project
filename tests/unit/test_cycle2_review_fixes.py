@@ -69,7 +69,7 @@ def test_approval_raised_inside_run_stays_linked_and_is_revoked_on_cancel(q):
     with confirm.step_scope(sid):
         confirm.request("first", "First approval", "d", first_run,
                         category="lvl3", tool="t", args={"x": 0})
-    confirm.resolve(True)                      # owner accepts the first
+    confirm.resolve(True, token=confirm.pending_token())                      # owner accepts the first
     assert inner_done.wait(2)
     rows = queue.all_for_step(sid)
     assert len(rows) == 2, "the approval raised inside run() must keep its step link"
@@ -78,7 +78,7 @@ def test_approval_raised_inside_run_stays_linked_and_is_revoked_on_cancel(q):
     tasks.cancel_task(tid)
     assert queue.get(second[0]["id"])["status"] == "expired"
     ran = []
-    confirm.resolve(True)                      # late click on the second banner
+    confirm.resolve(True, token=confirm.pending_token())                      # late click on the second banner
     time.sleep(0.2)
     assert queue.get(second[0]["id"])["status"] != "consumed"
 
@@ -95,7 +95,7 @@ def test_run_inside_resolve_is_still_an_unattended_step(q):
         return "ok"
     with confirm.step_scope(sid):
         confirm.request("k", "t", "d", run)
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert done.wait(2)
     assert seen["auto"] is True
 

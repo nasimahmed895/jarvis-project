@@ -175,7 +175,7 @@ def test_confirm_records_hud_approver_and_consumes(q, hud):
     ran = threading.Event()
     confirm.request("k", "Do", "", lambda: ran.set() or "done!")
     aid = confirm.pending_approval_id()
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert ran.wait(1)
     for _ in range(100):
         if hud:
@@ -202,7 +202,7 @@ def test_timeout_recorded_and_not_run(q, hud, monkeypatch):
     confirm.request("k", "Do", "", lambda: ran.append(1) or "x")
     aid = confirm.pending_approval_id()
     monkeypatch.setattr(confirm, "TIMEOUT_SECONDS", -1.0)
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert ran == [] and q.get(aid)["status"] == "expired"
     assert hud[0]["status"] == "expired"
 
@@ -212,7 +212,7 @@ def test_row_expired_by_sweep_blocks_late_confirm(q, hud):
     confirm.request("k", "Do", "", lambda: ran.append(1) or "x")
     aid = confirm.pending_approval_id()
     q.expire(aid)
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert ran == [] and hud[0]["status"] == "expired"
 
 
@@ -223,7 +223,7 @@ def test_queue_unavailable_behaves_as_before():
     try:
         out = confirm.request("k", "Do", "", lambda: ran.set() or "x")
         assert out.startswith("[CONFIRMATION_PENDING]")
-        confirm.resolve(True)
+        confirm.resolve(True, token=confirm.pending_token())
         assert ran.wait(1)
     finally:
         confirm.bind(show=None, hide=None)
@@ -239,7 +239,7 @@ def test_broken_queue_is_failure_safe():
     ran = threading.Event()
     try:
         confirm.request("k", "Do", "", lambda: ran.set() or "x")
-        confirm.resolve(True)
+        confirm.resolve(True, token=confirm.pending_token())
         assert ran.wait(1)
     finally:
         confirm.bind(show=None, hide=None)

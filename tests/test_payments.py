@@ -168,7 +168,7 @@ def test_action_prepare_and_confirm_flow():
                                           "confirmed_by": "user"})
             assert pending.startswith(confirm.PENDING_SENTINEL)
             assert pay.get_intent(intent_id)["status"] == "prepared"
-            confirm.resolve(True)
+            confirm.resolve(True, token=confirm.pending_token())
             for _ in range(100):
                 if pay.get_intent(intent_id)["status"] == "confirmed":
                     break

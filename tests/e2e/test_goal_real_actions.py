@@ -143,7 +143,7 @@ def test_finance_delete_goal_runs_only_after_owner_approves_then_completes(real)
     assert real.store.get(run.id).status == "executing"
     assert not_completed(runner.report(run.id))
 
-    confirm.resolve(True)                                     # owner accepts on the HUD
+    confirm.resolve(True, token=confirm.pending_token())                                     # owner accepts on the HUD
     done = real.wait_closed(run.id)
     assert core_fin.get_expense(eid) is None                  # really deleted
     assert done.status == "completed"
@@ -172,7 +172,7 @@ def test_finance_delete_goal_cancelled_while_waiting_never_deletes(real):
     _park(run)
     done = runner.cancel(run.id)
     assert done.status == "cancelled"
-    confirm.resolve(True)                                     # late click
+    confirm.resolve(True, token=confirm.pending_token())                                     # late click
     time.sleep(0.6)
     assert core_fin.get_expense(eid) is not None
     assert real.store.get(run.id).status == "cancelled"

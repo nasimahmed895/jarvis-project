@@ -176,7 +176,7 @@ class TestEndToEndWithConfirm(AwaitingBase):
             self.assertEqual(tasks.get_step(a)["status"], "awaiting_user")
             row = self.q.for_step(a)
             self.assertIsNotNone(row)           # linked via step_scope
-            confirm.resolve(True)
+            confirm.resolve(True, token=confirm.pending_token())
             self.assertTrue(ran.wait(2))
             for _ in range(200):
                 if tasks.get_step(a)["status"] != "awaiting_user":

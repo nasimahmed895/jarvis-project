@@ -2488,11 +2488,16 @@ class ConfirmBanner(_HudOverlay):
     talking, so this costs no latency — unlike the old gate, which spent two
     tool round trips on every power command."""
 
-    answered = pyqtSignal(bool)
+    answered = pyqtSignal(bool, str, str)   # (accepted, token, provenance)
     _OW = 430
+    # Buttons are inert this long after the banner appears: a click already
+    # in flight (or fired by automation the instant the banner showed) cannot
+    # land on CONFIRM. Phase 0 / C4.
+    ARM_DELAY_MS = 600
 
-    def __init__(self, title: str, detail: str, parent=None):
+    def __init__(self, title: str, detail: str, parent=None, token: str = ""):
         super().__init__(parent)
+        self.token = token
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
             ConfirmBanner {{
@@ -2536,7 +2541,7 @@ class ConfirmBanner(_HudOverlay):
                 border: 1px solid {C.ACC}; border-radius: 3px; }}
             QPushButton:hover {{ background: rgba(255,107,0,40); }}
         """)
-        yes.clicked.connect(lambda: self.answered.emit(True))
+        yes.clicked.connect(lambda: self._answer(True))
         row.addWidget(yes)
 
         no = QPushButton("CANCEL")
@@ -2548,7 +2553,7 @@ class ConfirmBanner(_HudOverlay):
                 border: 1px solid {C.BORDER}; border-radius: 3px; }}
             QPushButton:hover {{ color: {C.TEXT}; border-color: {C.BORDER_B}; }}
         """)
-        no.clicked.connect(lambda: self.answered.emit(False))
+        no.clicked.connect(lambda: self._answer(False))
         row.addWidget(no)
         lay.addLayout(row)
 
@@ -2556,6 +2561,20 @@ class ConfirmBanner(_HudOverlay):
         # safe answer wins.
         no.setDefault(True)
         no.setFocus()
+
+        self._yes, self._no = yes, no
+        yes.setEnabled(False)
+        QTimer.singleShot(self.ARM_DELAY_MS, lambda: yes.setEnabled(True))
+
+    def _answer(self, accepted: bool) -> None:
+        """Runs INSIDE the Qt dispatch of the click/key event, which is the
+        only moment the native event that caused it can be inspected."""
+        try:
+            from core.input_guard import native_event_provenance
+            prov = native_event_provenance()
+        except Exception:
+            prov = "unknown"
+        self.answered.emit(bool(accepted), self.token, prov)
 
 
 class AudioDeviceOverlay(_HudOverlay):
@@ -3595,7 +3614,7 @@ class MainWindow(QMainWindow):
     _video_close_sig = pyqtSignal()
     _video_mute_sig  = pyqtSignal(bool)
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
-    _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
+    _confirm_sig    = pyqtSignal(str, str, str)   # (title, detail, token) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
     _ptt_shortcut_sig = pyqtSignal(bool)     # backend thread -> install/remove window PTT chord
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
@@ -7803,9 +7822,9 @@ class MainWindow(QMainWindow):
 
     # ── Irreversible-action confirmation ─────────────────────────────────────
 
-    def _show_confirm_banner(self, title: str, detail: str):
+    def _show_confirm_banner(self, title: str, detail: str, token: str = ""):
         self._hide_confirm_banner()
-        ov = ConfirmBanner(title, detail, parent=self.centralWidget())
+        ov = ConfirmBanner(title, detail, parent=self.centralWidget(), token=token)
         ov.answered.connect(self._on_confirm_answered)
         self._centre_overlay(ov)
         self._confirm_overlay = ov
@@ -7817,16 +7836,22 @@ class MainWindow(QMainWindow):
             ov.deleteLater()
             self._confirm_overlay = None
 
-    def _on_confirm_answered(self, accepted: bool):
-        # Tear the banner down first: core.confirm.resolve() may be about to
-        # shut the machine down, and a live widget mid-callback is not where you
-        # want to be when that happens.
-        self._hide_confirm_banner()
+    def _on_confirm_answered(self, accepted: bool, token: str = "", provenance: str = "unknown"):
+        # The answer is bound to the request this banner was raised for
+        # (token) and carries the click's native provenance. core.confirm
+        # rejects an accept that JARVIS's own automation produced; in that
+        # case the request stays pending and the banner must stay up.
         try:
-            from core.confirm import resolve
-            resolve(bool(accepted))
+            from core.confirm import resolve, pending_token
+            applied = resolve(bool(accepted), "hud", token=token or None,
+                              provenance=provenance)
         except Exception as e:
             self._log.append_log(f"ERR: Confirmation failed — {e}")
+            return
+        if applied or pending_token() != token:
+            # Tear the banner down: resolve() may be about to shut the machine
+            # down, and a live widget mid-callback is not where you want to be.
+            self._hide_confirm_banner()
 
     def _open_plugin_manager(self):
         plugins = self.get_plugins() if self.get_plugins else []
@@ -8234,10 +8259,11 @@ class JarvisUI:
         on macOS/Linux every mic frame was dropped until PTT was toggled."""
         self._win._ptt_shortcut_sig.emit(bool(needed))
 
-    def show_confirm(self, title: str, detail: str) -> None:
+    def show_confirm(self, title: str, detail: str, token: str = "") -> None:
         """Thread-safe: raise the irreversible-action gate. Called from action
-        handlers running in executor threads, so it goes through a signal."""
-        self._win._confirm_sig.emit(str(title)[:120], str(detail)[:300])
+        handlers running in executor threads, so it goes through a signal.
+        `token` binds the banner's answer to this exact request."""
+        self._win._confirm_sig.emit(str(title)[:120], str(detail)[:300], str(token or ""))
 
     def hide_confirm(self) -> None:
         """Thread-safe: take the gate down."""

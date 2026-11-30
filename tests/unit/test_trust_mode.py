@@ -46,7 +46,7 @@ def bound(monkeypatch):
 
 
 def _settle(accepted: bool, wait_for=None):
-    confirm.resolve(accepted)
+    confirm.resolve(accepted, token=confirm.pending_token())
     if wait_for is not None:
         assert wait_for(), "confirmed action did not complete"
 

@@ -219,7 +219,7 @@ def test_d_cancel_while_awaiting_approval_then_late_click_runs_nothing(env):
     assert confirm.pending_title() == "", "the banner must be taken down"
     assert env.queue.get(row["id"])["status"] == "expired"
 
-    confirm.resolve(True)                                     # a late click on the HUD
+    confirm.resolve(True, token=confirm.pending_token())                                     # a late click on the HUD
     time.sleep(0.5)
     assert not env.target.exists(), "cancelled task's approval must not run its action"
     assert env.queue.get(row["id"])["status"] != "consumed"
@@ -238,7 +238,7 @@ def test_d_approval_raised_mid_dispatch_is_revoked_too(env):
     done = runner.cancel(run.id)
     assert done.status == "cancelled"
     assert env.queue.get(row["id"])["status"] == "expired"
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     time.sleep(0.5)
     assert not env.target.exists()
 

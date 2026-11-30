@@ -21,7 +21,7 @@ def test_resolve_notifies_jarvis_when_user_confirms():
             detail="",
             run=lambda: completed.set() or "Restarting.",
         )
-        confirm.resolve(True)
+        confirm.resolve(True, token=confirm.pending_token())
 
         assert notified == [("Restart the computer", True)]
         assert completed.wait(timeout=1)

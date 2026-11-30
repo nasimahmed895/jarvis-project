@@ -107,7 +107,7 @@ def test_bound_parks_until_owner_accepts(stores, bound, label, setup, call, inta
     assert out.startswith(confirm.PENDING_SENTINEL), out
     assert bound, "a HUD banner must be raised"
     assert intact(rid), f"{label}: ran before the owner accepted"
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     assert _wait(lambda: not intact(rid)), f"{label}: did not run after acceptance"
 
 
@@ -167,7 +167,7 @@ def test_payment_changed_after_approval_is_refused(stores, bound):
     # tamper with the stored intent between the banner and the click
     core_pay._DB.execute("UPDATE payment_intents SET payee='EVIL' WHERE id=?", (iid,))
     core_pay._DB.commit()
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     time.sleep(0.2)
     assert core_pay.get_intent(iid)["status"] == "prepared"
 
@@ -176,7 +176,7 @@ def test_payment_expected_fields_still_enforced_after_approval(stores, bound):
     iid = _intent()["id"]
     act_pay.payment({"action": "confirm", "id": iid, "confirmed_by": "user",
                      "expected_amount": 9999})
-    confirm.resolve(True)
+    confirm.resolve(True, token=confirm.pending_token())
     time.sleep(0.2)
     assert core_pay.get_intent(iid)["status"] == "prepared"
 
