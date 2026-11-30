@@ -48,6 +48,11 @@ Definitions:
 | Bounded tool calls, typed failures, no duplicate side effects (P2-04) | ✅ | ✅ | — | — | ✗ | `test_tool_reliability.py` |
 | Generated-code validator, no shell injection (P2-05) | ✅ | ✅ | — | — | ✗ | `test_script_execution_safety.py` |
 | credential.login same-host + LVL3 | ✅ | ✅ | — | — | ✗ | `test_credential_and_vision.py` |
+| Keys in macOS Keychain, 0600 config, one resolver (P3-01) | ✅ | ✅ | — | — | ✗ | `test_keychain_secrets.py`; real Keychain prompt pending |
+| Dashboard: no tokens in URLs (P3-02) | ✅ | ✅ | ✅ (TestClient) | — | ✗ | phone pending |
+| Headless self-test (P3-04) | ✅ | ✅ | — | ✅ 11/11 (dev Mac, offscreen) | ✗ | |
+| macOS CI (P3-05) | ✅ | ✅ (config test) | — | — | ✗ | never run (nothing pushed) |
+| Memory backfill / router auto / reflection hourly (P3.7–P3.9) | ✅ | ✅ | — | — | ✗ | |
 | Business Manager, roles, connectors, Android, offline voice | ✗ | ✗ | ✗ | ✗ | ✗ | Phases 4–5 |
 
 ## Pending real-Mac validation (final stage)
@@ -96,7 +101,21 @@ Each item lists the procedure source. Nothing here is complete.
 | V2-07 | dev_agent creates `<project>/.venv` and runs the project with it | Mac, network |
 | V2-08 | credential login on a real site with a sandbox account | owner account |
 
+### Added by Phase 3
+| ID | Check | Needs |
+|---|---|---|
+| V3-01 | Setup screen stores the key in the Keychain (macOS prompt) and the app starts | owner |
+| V3-02 | `migrate_keys_to_keychain.py --remove-plaintext` then `--restore` on the real config | owner |
+| V3-03 | Phone dashboard: chat WebSocket, phone mic, ticket downloads | phone |
+| V3-04 | `python3 scripts/selftest.py --brief` on the target Mac | Mac |
+| V3-05 | Measured idle and active RSS of the full app | Mac |
+| V3-06 | First GitHub CI run on 3.12/3.13/3.14 | push (owner permission) |
+| V3-07 | Planner through the router with a Keychain-stored second key | paid key |
+| V3-08 | Reflection and memory backfill after a day of uptime | Mac uptime |
+| **ACTION** | **Rotate the Gemini API key** (a real key was printed in test output during Phase 3; see the Phase 3 security audit) | owner |
+
 ## Change log
 - 2026-11-30: created at the end of Phase 0; Phase 0 frozen on `dev/phase-0`.
 - 2026-11-30: Phase 1 rows and V1 checks (`dev/phase-1`).
 - 2026-11-30: Phase 2 rows and V2 checks (`dev/phase-2`).
+- 2026-11-30: Phase 3 rows and V3 checks (`dev/phase-3`).
