@@ -215,7 +215,7 @@ def test_a_happy_path_completed_with_file_evidence(env):
     env.start_worker()
     run = env.runner.delegate("Write hello world into the report file")
     # The worker can finish before delegate() returns; both are legitimate.
-    assert run.status in ("executing", "completed") and len(run.task_ids) == 1
+    assert run.status in ("executing", "verifying", "completed") and len(run.task_ids) == 1
     assert run.feasibility and run.feasibility.feasible
     done = env.wait_closed(run.id)
 

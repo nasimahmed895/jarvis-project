@@ -119,3 +119,19 @@ def test_approval_levels_read_only_lvl1_delegate_lvl2():
     assert approval.classify("goal", {"action": "delegate"}).level == 2
     assert approval.classify("goal", {}).level == 2
     assert approval.classify("goal", {"action": "anything_else"}).level == 2
+
+
+def test_delegate_reply_when_the_task_finished_before_delegate_returned():
+    """A fast task can already be 'verifying' / 'completed' when delegate()
+    returns; the owner must not be told the goal 'could not be started'."""
+    from types import SimpleNamespace as NS
+    import actions.goal as ga
+    base = dict(id=7, task_ids=[3], criteria=[], feasibility=None, blockers=[],
+                goal="g", results={})
+    for status in ("verifying", "executing"):
+        out = ga._do_delegate(NS(delegate=lambda g, c, s=status: NS(status=s, **base)), {"goal": "x y z"})
+        assert "accepted and running" in out and "could not be started" not in out
+    for status in ("completed", "partial", "cancelled"):
+        run = NS(status=status, **base)
+        out = ga._do_delegate(NS(delegate=lambda g, c, r=run: r), {"goal": "x y z"})
+        assert "already finished" in out and "could not be started" not in out

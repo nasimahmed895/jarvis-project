@@ -70,13 +70,20 @@ def _do_delegate(r, parameters: dict) -> str:
         return f"goal delegate: {e}. Nothing was started."
     except Exception as e:
         return f"goal delegate failed ({type(e).__name__}): {str(e)[:200]}. Nothing was started."
-    if run.status == "executing":
+    if run.task_ids and run.status in ("executing", "verifying"):
         warn = list(run.feasibility.warnings) if run.feasibility else []
         tail = ("\nNote: " + "; ".join(warn)) if warn else ""
         return (f"Goal #{run.id} accepted and running as task #{run.task_ids[-1]} with "
                 f"{len(run.criteria)} acceptance criteria. It is NOT done yet. Results are "
                 f"verified with evidence afterwards; do not tell the user it is complete "
                 f"until goal report {run.id} says COMPLETED.{tail}")
+    if run.task_ids and run.status in ("completed", "partial", "cancelled"):
+        # A fast task can finish (and be verified) before delegate() returns.
+        from core import verification as _v
+        label = _v.LABELS.get(_v.effective_status(run), "ATTEMPTED")
+        return (f"Goal #{run.id} was accepted and already finished: {label}. "
+                f"Read goal report {run.id} for the evidence before telling the user "
+                f"anything; only COMPLETED may be reported as done.")
     why = "; ".join(run.blockers) or "see the report"
     if run.status == "blocked":
         return (f"Goal #{run.id} is BLOCKED and nothing was executed: {why}\n"
