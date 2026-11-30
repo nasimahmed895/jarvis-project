@@ -148,7 +148,11 @@ def _desktop_send(app_name: str, receiver: str, message: str) -> str:
     time.sleep(0.2)
     pyautogui.press("enter")
     time.sleep(0.3)
-    return f"Message sent to {receiver} via {app_name}."
+    # Phase 2 / P2-03: nothing here checks which window received the keys,
+    # so this is NOT a sent message - never report it as one.
+    return (f"Typed a message to {receiver} in {app_name}, but delivery could NOT be verified "
+            f"(blind keyboard automation; the window that received it was not checked). "
+            f"Tell the user it is unconfirmed and ask them to check {app_name}.")
 
 def _send_whatsapp(receiver: str, message: str) -> str:
     """WhatsApp goes through the verified driver when there is one.
@@ -231,7 +235,9 @@ def _send_instagram(receiver: str, message: str) -> str:
     pyautogui.press("enter")
     time.sleep(0.3)
 
-    return f"Message sent to {receiver} via Instagram."
+    return (f"Typed a message to {receiver} in Instagram, but delivery could NOT be verified "
+            f"(blind keyboard automation; the window that received it was not checked). "
+            f"Tell the user it is unconfirmed and ask them to check Instagram.")
 
 
 def _send_messenger(receiver: str, message: str) -> str:
@@ -253,7 +259,42 @@ def _send_messenger(receiver: str, message: str) -> str:
     pyautogui.press("enter")
     time.sleep(0.3)
 
-    return f"Message sent to {receiver} via Messenger."
+    return (f"Typed a message to {receiver} in Messenger, but delivery could NOT be verified "
+            f"(blind keyboard automation; the window that received it was not checked). "
+            f"Tell the user it is unconfirmed and ask them to check Messenger.")
+
+def _send_imessage(receiver: str, message: str) -> str:
+    """macOS Messages (iMessage / SMS relay) through AppleScript. The
+    recipient and text are passed as argv DATA (never spliced into the
+    script). Success means Messages ACCEPTED the message; delivery to the
+    other phone is not observable from here and is not claimed."""
+    if _get_os() != "mac":
+        return "Messages (iMessage) is only available on macOS. The message was NOT sent."
+    import subprocess
+    script = [
+        "on run argv",
+        "set theBuddy to item 1 of argv",
+        "set theText to item 2 of argv",
+        'tell application "Messages"',
+        "set svc to 1st account whose service type = iMessage",
+        "send theText to participant theBuddy of svc",
+        "end tell",
+        "end run",
+    ]
+    argv = ["osascript"]
+    for line in script:
+        argv += ["-e", line]
+    argv += [receiver, message]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+    except Exception as e:
+        return f"The message to {receiver} was NOT sent via Messages: {type(e).__name__}: {e}"
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout or "").strip()[:200]
+        return f"The message to {receiver} was NOT sent via Messages: {err or 'osascript failed'}"
+    return (f"Message to {receiver} accepted by Messages (iMessage). Delivery to the "
+            f"recipient's device is not confirmed by macOS.")
+
 
 _PLATFORM_MAP = [
     ({"whatsapp", "wp", "wapp"},              _send_whatsapp),
@@ -262,6 +303,8 @@ _PLATFORM_MAP = [
     ({"signal"},                               _send_signal),
     ({"discord"},                              _send_discord),
     ({"messenger", "facebook", "fb"},         _send_messenger),
+    # Last: generic words ("messages", "sms") must not shadow a named app.
+    ({"imessage", "messages", "sms", "text message"}, _send_imessage),
 ]
 
 
@@ -328,7 +371,8 @@ def _send_now(platform: str, receiver: str, message_text: str, player=None) -> s
     # "NOT sent" contains "sent". The old test read that as a success and put a
     # tick next to a message that never went.
     lowered = result.lower()
-    ok = "sent" in lowered and "not sent" not in lowered
+    ok = (("sent" in lowered or "accepted by messages" in lowered)
+          and "not sent" not in lowered and "could not be verified" not in lowered)
     print(f"[SendMessage] {'✅' if ok else '❌'} {result}")
     if player:
         player.write_log(f"[msg] {result}")

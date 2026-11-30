@@ -72,7 +72,7 @@ google-auth-oauthlib         # gmail_control, calendar_control — OAuth
 tinytuya                     # home_assistant — Tuya / Smart Life bulbs
 paho-mqtt                    # printer_control — MQTT printers
 openpyxl                     # excel_writer — spreadsheet output
-youtube-transcript-api       # youtube_video — transcript fetch for summaries
+youtube-transcript-api>=1.0,<2   # youtube_video (1.x instance API; P2-03) — transcript fetch for summaries
 pygetwindow                  # game_updater, chat_takeover — window geometry
 
 # ── Windows-only (pip skips these automatically on macOS / Linux) ─────────────

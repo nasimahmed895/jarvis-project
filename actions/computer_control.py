@@ -61,6 +61,21 @@ _SAFE_SCREENSHOT_ROOTS = (
     Path.home(),
 )
 
+def image_to_logical(x: int, y: int, img_w: int, img_h: int,
+                     scr_w: int, scr_h: int) -> tuple[int, int] | None:
+    """Map a point in screenshot-image pixels to pyautogui's logical screen
+    coordinates (Phase 2 / P2-03 Retina fix). On a Retina Mac the screenshot
+    is 2x the logical size, and clicking image pixels landed at twice the
+    distance from the top-left. Returns None for points outside the image."""
+    if min(img_w, img_h, scr_w, scr_h) <= 0:
+        return None
+    if not (0 <= x < img_w and 0 <= y < img_h):
+        return None
+    lx = int(round(x * scr_w / img_w))
+    ly = int(round(y * scr_h / img_h))
+    return min(max(lx, 0), scr_w - 1), min(max(ly, 0), scr_h - 1)
+
+
 def _safe_screenshot_path(requested: str | None) -> Path:
     fallback = Path.home() / "Desktop" / "jarvis_screenshot.png"
     if not requested:
@@ -325,14 +340,16 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         from google.genai import types as gtypes
 
         _require_pyautogui()
-        w, h  = pyautogui.size()
-        img   = pyautogui.screenshot()
+        w, h  = pyautogui.size()          # LOGICAL points (what pyautogui clicks in)
+        img   = pyautogui.screenshot()    # PHYSICAL pixels (2x on Retina)
+        iw, ih = img.size
         buf   = io.BytesIO()
         img.save(buf, format="PNG")
         image_bytes = buf.getvalue()
 
         prompt = (
-            f"This is a screenshot of a {w}×{h} pixel screen. "
+            f"This screenshot image is {iw}×{ih} pixels. "
+            f"Give coordinates in THIS IMAGE's pixels. "
             f"Locate the UI element described as: '{description}'. "
             f"Reply with ONLY the center coordinates as: x,y "
             f"If the element is not visible, reply: NOT_FOUND"
@@ -352,7 +369,7 @@ def _screen_find(description: str) -> tuple[int, int] | None:
 
         match = re.search(r"(\d+)\s*,\s*(\d+)", text)
         if match:
-            return int(match.group(1)), int(match.group(2))
+            return image_to_logical(int(match.group(1)), int(match.group(2)), iw, ih, w, h)
 
     except Exception as e:
         print(f"[ComputerControl] ⚠️ screen_find failed: {e}")

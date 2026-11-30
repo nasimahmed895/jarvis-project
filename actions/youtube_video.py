@@ -133,11 +133,28 @@ def _ask_for_url(prompt_text: str = "YouTube video URL:") -> str | None:
         return None
 
 
+def _list_transcripts(video_id: str):
+    """youtube-transcript-api >= 1.0 removed the classmethod
+    `list_transcripts`; the instance method `list` replaces it (Phase 2 /
+    P2-03 root cause: every summary failed with AttributeError)."""
+    api = YouTubeTranscriptApi
+    if hasattr(api, "list_transcripts"):            # < 1.0
+        return api.list_transcripts(video_id)
+    return api().list(video_id)                     # >= 1.0
+
+
+def _snippet_text(entry) -> str:
+    """< 1.0 yields dicts, >= 1.0 yields FetchedTranscriptSnippet objects."""
+    if isinstance(entry, dict):
+        return str(entry.get("text", ""))
+    return str(getattr(entry, "text", "") or "")
+
+
 def _get_transcript(video_id: str) -> str | None:
     if not _TRANSCRIPT_OK:
         return None
     try:
-        transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+        transcript_list = _list_transcripts(video_id)
         transcript      = None
 
         lang_priority = ["en", "tr", "de", "fr", "es", "it", "pt", "ru", "ja", "ko", "ar", "zh"]
@@ -159,7 +176,8 @@ def _get_transcript(video_id: str) -> str | None:
             return None
 
         fetched = transcript.fetch()
-        return " ".join(entry["text"] for entry in fetched)
+        text = " ".join(t for t in (_snippet_text(e) for e in fetched) if t.strip())
+        return text or None
 
     except Exception as e:
         print(f"[YouTube] ⚠️ Transcript fetch failed: {e}")

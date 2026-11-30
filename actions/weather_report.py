@@ -1,5 +1,11 @@
-import webbrowser
-from urllib.parse import quote_plus
+"""Weather report - real data (Phase 2 / P2-03).
+
+The old tool opened a Google search in the browser and answered "Showing
+the weather for X" without ever reading any weather: a success message with
+no result. It now returns actual current conditions from Open-Meteo (free,
+no key) through core.grounded, says plainly when only current conditions are
+available for the requested time, and reports a failure as a failure.
+"""
 
 
 def weather_action(
@@ -7,38 +13,33 @@ def weather_action(
     player=None,
     session_memory=None,
 ) -> str:
-    city     = parameters.get("city")
-    when     = parameters.get("time", "today")  
+    city = parameters.get("city")
+    when = (parameters.get("time") or "today")
+    if not isinstance(when, str):
+        when = "today"
+    when = when.strip() or "today"
 
-    if not city or not isinstance(city, str) or not city.strip():
-        msg = "Sir, the city is missing for the weather report."
+    if city is not None and (not isinstance(city, str) or not city.strip()):
+        city = None
+    from core import grounded
+    claim = grounded.weather(city.strip() if city else None)
+
+    if claim.tag != "verified":
+        msg = f"I could not get the weather: {claim.text}."
         _log(msg, player)
         return msg
 
-    city = city.strip()
-    when = (when or "today").strip()
-
-    search_query  = f"weather in {city} {when}"
-    url           = f"https://www.google.com/search?q={quote_plus(search_query)}"
-
-    try:
-        opened = webbrowser.open(url)
-        if not opened:
-            raise RuntimeError("webbrowser.open returned False")
-    except Exception as e:
-        msg = f"Sir, I couldn't open the browser for the weather report: {e}"
-        _log(msg, player)
-        return msg
-
-    msg = f"Showing the weather for {city}, {when}, sir."
+    note = ""
+    if when.lower() not in ("today", "now", "current", "currently", "right now"):
+        note = (f" (These are CURRENT conditions; a forecast for '{when}' is not "
+                f"available from this source.)")
+    msg = f"Current weather — {claim.text} (source: Open-Meteo).{note}"
     _log(msg, player)
-
     if session_memory:
         try:
-            session_memory.set_last_search(query=search_query, response=msg)
+            session_memory.set_last_search(query=f"weather {city or ''} {when}", response=msg)
         except Exception:
             pass
-
     return msg
 
 
@@ -54,7 +55,8 @@ def _log(message: str, player=None) -> None:
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "weather_report",
-    "description": "Gives the weather report to user",
+    "description": ("Current weather conditions for a city (real data from Open-Meteo: "
+                    "condition, temperature, humidity, wind). Current conditions only."),
     "parameters": {
         "type": "OBJECT",
         "properties": {
