@@ -26,7 +26,10 @@ import threading
 import time
 from typing import Any, Optional
 
-TAINT_WINDOW_S = 15 * 60
+# Live taint lasts as long as the injected text can still be in the model's
+# context (review M3): no time expiry. main.py clears it only when a NEW Live
+# session starts without the previous conversation (no resume handle).
+TAINT_WINDOW_S = None
 
 # (tool, action or None for every action) whose OUTPUT is outside content.
 UNTRUSTED_SOURCES = {
@@ -36,7 +39,19 @@ UNTRUSTED_SOURCES = {
     "browser_control": frozenset({"get_text", "find", "get_state", "screenshot", "search"}),
     "file_controller": frozenset({"read", "search", "find"}),
     "screen_processor": None, "vision_analyze": None, "context_recall": None,
+    # review M1: more ways outside text gets in
+    "screen_process": None, "vision_stream": None,            # native: screen / camera
+    "recall_memory": None, "semantic_recall": None,           # may hold earlier injected text
+    "jobs": None, "real_estate": None, "customer_support": None, "morning_briefing": None,
+    "flight_finder": None, "meeting_prep": None, "wait_for": None, "travel": None,
+    "calendar_manager": frozenset({"list", "get", "search", "today", "upcoming", "find"}),
+    "computer_control": frozenset({"paste", "screen_find", "copy"}),
+    "code_helper": frozenset({"screen_debug", "explain"}),
 }
+
+# Handler default when `action` is missing (classification must follow the
+# handler, not the absent key).
+DEFAULT_ACTIONS = {"email_manager": "list"}
 
 # Keys (tool or tool.action, as built by core.approval) that send something
 # out or change state, and therefore need the owner while tainted.
@@ -62,9 +77,11 @@ _live_source = ""
 _tasks: dict[int, str] = {}
 
 
-def _norm_action(args: Optional[dict]) -> str:
+def _norm_action(args: Optional[dict], tool: str = "") -> str:
     v = (args or {}).get("action")
-    return str(v).lower().strip().replace(" ", "_").replace("-", "_") if isinstance(v, str) else ""
+    if not (isinstance(v, str) and v.strip()):
+        v = DEFAULT_ACTIONS.get(tool, "")
+    return str(v).lower().strip().replace(" ", "_").replace("-", "_")
 
 
 def is_untrusted_source(tool: str, args: Optional[dict] = None) -> bool:
@@ -73,7 +90,7 @@ def is_untrusted_source(tool: str, args: Optional[dict] = None) -> bool:
     if tool not in UNTRUSTED_SOURCES:
         return False
     actions = UNTRUSTED_SOURCES[tool]
-    return actions is None or _norm_action(args) in actions
+    return actions is None or _norm_action(args, tool) in actions
 
 
 def needs_owner_when_tainted(key: str, tool: str) -> bool:
@@ -88,9 +105,11 @@ def wrap(tool: str, result: Any) -> Any:
     """Envelope a tool result (strings only; idempotent)."""
     if not isinstance(result, str) or not result.strip():
         return result
-    if result.startswith("[UNTRUSTED CONTENT"):
-        return result
-    return f"{ENVELOPE_HEAD.format(src=tool)}\n{result}\n{ENVELOPE_TAIL}"
+    # Always wrap, and defuse marker look-alikes so content can neither pretend
+    # to be pre-wrapped nor close the envelope early (review M5).
+    body = (result.replace("[END UNTRUSTED CONTENT]", "[END-UNTRUSTED-CONTENT (quoted)]")
+                  .replace("[UNTRUSTED CONTENT", "[UNTRUSTED-CONTENT (quoted)"))
+    return f"{ENVELOPE_HEAD.format(src=tool)}\n{body}\n{ENVELOPE_TAIL}"
 
 
 def mark(source: str, task_id: Optional[int] = None) -> None:
@@ -101,18 +120,73 @@ def mark(source: str, task_id: Optional[int] = None) -> None:
             if len(_tasks) > 1000:
                 _tasks.pop(next(iter(_tasks)))
         else:
-            _live_until = time.monotonic() + TAINT_WINDOW_S
+            _live_until = (float("inf") if TAINT_WINDOW_S is None
+                           else time.monotonic() + TAINT_WINDOW_S)
             _live_source = source
+    if task_id is not None:
+        try:                                    # persisted: survives a restart (H2)
+            from core import tasks as _t
+            _t.set_tainted(int(task_id), source)
+        except Exception:
+            pass
 
 
 def active(task_id: Optional[int] = None) -> Optional[str]:
     """The source that tainted this context, or None."""
     with _lock:
-        if task_id is not None:
-            return _tasks.get(int(task_id))
-        if time.monotonic() < _live_until:
-            return _live_source or "outside content"
-        return None
+        if task_id is None:
+            if time.monotonic() < _live_until:
+                return _live_source or "outside content"
+            return None
+        hit = _tasks.get(int(task_id))
+    if hit:
+        return hit
+    try:                                        # restart-safe: read the task store
+        from core import tasks as _t
+        src = _t.tainted_by(int(task_id))
+    except Exception:
+        src = None
+    if src:
+        with _lock:
+            _tasks[int(task_id)] = src
+    return src
+
+
+_inherit = threading.local()
+
+
+def inherit_scope(source: Optional[str]):
+    """Tasks created inside this block inherit `source` (the scheduler uses
+    it for schedules that were created while the conversation was tainted)."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def _cm():
+        prev = getattr(_inherit, "src", None)
+        _inherit.src = source
+        try:
+            yield
+        finally:
+            _inherit.src = prev
+    return _cm()
+
+
+def _on_task_created(task_id: int) -> None:
+    """core.tasks create hook (review H1): a task created from a tainted
+    context (live conversation, tainted worker task, tainted schedule) starts
+    tainted, so delegating cannot launder injected instructions."""
+    src = getattr(_inherit, "src", None)
+    if src is None:                    # no explicit scope: the creating context decides
+        src = active(current_task_id()) or active()
+    if src:                            # "" = explicitly clean (scheduler, untainted schedule)
+        mark(src, task_id)
+
+
+try:
+    from core import tasks as _tasks_mod
+    _tasks_mod.add_create_hook(_on_task_created)
+except Exception:                               # pragma: no cover
+    pass
 
 
 def clear(task_id: Optional[int] = None) -> None:
@@ -137,13 +211,20 @@ def current_task_id() -> Optional[int]:
         return None
 
 
-def after_result(tool: str, args: Optional[dict], result: Any) -> Any:
-    """Dispatcher hook: envelope + taint for untrusted sources."""
-    if not is_untrusted_source(tool, args):
+# Level-1 actions that can still leak data out while tainted (a URL carries
+# whatever the injected text put in it) - review M2.
+NAVIGATION_KEYS = frozenset({"browser_control.go_to", "browser_control.search",
+                             "browser_control.new_tab", "open_app", "youtube_video"})
+
+
+def after_result(tool: str, args: Optional[dict], result: Any, *, kind: str = "") -> Any:
+    """Dispatcher hook: envelope + taint for untrusted sources (and for every
+    plugin / MCP tool, whose output is third-party by definition)."""
+    if not (is_untrusted_source(tool, args) or kind in ("plugin", "mcp")):
         return result
     try:
         from core.refusal import is_refusal
-        if is_refusal(result):
+        if is_refusal(result):          # our own gate's typed refusal only
             return result
     except Exception:
         pass

@@ -46,6 +46,7 @@ _TICK_SECS = 15.0
 # (Phase 1 / P1.2). Enforced on add; existing rows are not rewritten.
 MIN_INTERVAL_S = 300.0          # nothing fires more often than every 5 minutes
 MAX_SCHEDULES = 50              # enabled + disabled rows
+MAX_FIRES_PER_HOUR = 12         # across ALL schedules (cost / quota guard, review M6)
 
 _KINDS = {"cron", "interval", "date"}
 
@@ -278,6 +279,13 @@ class Scheduler:
             if _killswitch_active():
                 # Leave the row due: it fires (once) after the owner resets.
                 return False
+            if self._enforce and self._fires_last_hour(now) >= MAX_FIRES_PER_HOUR:
+                # Budget exhausted: record the skipped slot and move on (no
+                # catch-up storm later).
+                if self._claim(row["id"], key, now):
+                    self._mark(key, "skipped", detail="hourly fire budget reached")
+                self._advance_row(row, now)
+                return False
             if not self._claim(row["id"], key, now):
                 # This slot was already claimed (crash/restart between claim
                 # and advance): advance without firing it again.
@@ -356,6 +364,12 @@ class Scheduler:
                 "WHERE slot_key=?",
                 (status, None if ref is None else str(ref), detail[:500], self._clock(), key))
             self._conn.commit()
+
+    def _fires_last_hour(self, now: float) -> int:
+        with self._lock:
+            return int(self._conn.execute(
+                "SELECT COUNT(*) FROM schedule_fires WHERE status!='skipped' AND created_at>?",
+                (now - 3600,)).fetchone()[0])
 
     def history(self, schedule_id: int | None = None, limit: int = 20) -> list[dict]:
         with self._lock:

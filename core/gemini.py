@@ -527,6 +527,11 @@ def call(contents, tier: str = FAST, config=None,
                 _cool(model, _UNAVAILABLE_SECONDS)
                 print(f"[Gemini] {model}: not answering — resting it for "
                       f"{_UNAVAILABLE_SECONDS // 60} minutes")
+            elif "400" in msg or "INVALID_ARGUMENT" in msg.upper():
+                # The request itself is wrong: every rung would fail the same
+                # way; do not walk the ladder (review L5).
+                print(f"[Gemini] {model}: bad request — not retrying other models")
+                return None
             else:
                 print(f"[Gemini] {model}: {type(e).__name__}: {msg[:140]}")
     return None

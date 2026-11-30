@@ -92,6 +92,14 @@ def schedule(parameters: dict, player=None, **_kw) -> str:
             return f"Goal is too long ({len(goal)} > {_MAX_GOAL} characters)."
         name = str(p.get("name") or goal[:40])
         meta = {}
+        try:   # review H1: remember that this schedule was made in a tainted context
+            from core import taint
+            src = taint.active(taint.current_task_id()) or taint.active()
+            if src:
+                meta["tainted_by"] = src
+        except Exception:
+            pass
+        name = name[:60]
         crit = p.get("criteria")
         if isinstance(crit, list) and crit:
             meta["criteria"] = [str(c) if not isinstance(c, dict) else c for c in crit][:6]

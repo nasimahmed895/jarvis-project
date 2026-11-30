@@ -36,7 +36,7 @@ def test_refused_step_blocks_goal_even_if_world_criterion_holds(env, tool):
     done = env.wait_closed(run.id)
 
     step = tasks.task_steps(done.task_ids[0])[0]
-    assert step["status"] == "failed" and refusal.is_refusal(step["error"])
+    assert step["status"] == "failed" and refusal.is_refusal_record(step["error"])
     assert tasks.get_task(done.task_ids[0])["status"] == "failed"
     assert done.status == "blocked"               # never "completed"
     assert done.results["c1"].status == "verified"   # evidence is still recorded

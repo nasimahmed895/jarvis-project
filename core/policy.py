@@ -109,6 +109,14 @@ _grants: dict[str, Grant] = {}
 _grants_lock = threading.Lock()
 
 
+_UNATTENDED_FORBIDDEN = frozenset({"schedule", "goal", "agent"})
+
+# Verbs that only stop or remove queued work: allowed during the emergency
+# stop so the owner can clear what would run after the reset (review L2).
+_STOP_SAFE = frozenset({"goal.cancel", "agent.cancel", "schedule.disable",
+                        "schedule.remove", "killswitch.status"})
+
+
 def _killswitch_active() -> bool:
     try:
         from core import killswitch
@@ -159,7 +167,12 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
 
     if not tool or kind == UNKNOWN:
         return d(DENY, "unknown tool: not in any registry (deny by default)")
-    if _killswitch_active() and cls.level >= 2:
+    if not att and tool in _UNATTENDED_FORBIDDEN and cls.level >= 2:
+        # Review H1: unattended steps (delegated / scheduled work) may not
+        # create schedules or delegate further goals - that is how injected
+        # work would make itself recurring and self-propagating.
+        return d(DENY, "not allowed in unattended work (schedules / goal delegation)")
+    if _killswitch_active() and cls.level >= 2 and cls.key not in _STOP_SAFE:
         # Emergency stop (P1.6): nothing that changes anything runs, from any
         # caller (voice, worker, scheduler, remote). Read-only stays allowed
         # so the owner can still ask what state things are in.
@@ -174,17 +187,20 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
         if cls.key in SELF_GATED or tool in SELF_GATED:
             return d(DELEGATE, "LVL3 with its own on-screen confirmation")
         return d(ASK, "LVL3 irreversible action")
-    if cls.level == 2:
-        # P1.7: after outside content (web/email/files/MCP) was read in this
-        # context, an outbound or state-changing action needs the owner:
-        # the instruction to do it may have come from that content.
-        try:
-            from core import taint
-            src = taint.active(taint.current_task_id())
-            if src and taint.needs_owner_when_tainted(cls.key, tool):
-                return d(ASK, f"untrusted content from {src} was read; owner must confirm")
-        except Exception:
-            pass
+    # P1.7 + review M2: after outside content (web/email/files/MCP) was read
+    # in this context, EVERY state-changing action (LVL2) and every
+    # navigation that could carry data out needs the owner - the instruction
+    # may have come from that content. Owner can relax named tools in
+    # config/approval_policy.json {"taint_relaxed": [...]}.
+    try:
+        from core import taint
+        tid = taint.current_task_id()
+        src = taint.active(tid) if tid is not None else taint.active()
+        if src and tool not in _names(pol, "taint_relaxed") and (
+                cls.level == 2 or cls.key in taint.NAVIGATION_KEYS or tool in taint.NAVIGATION_KEYS):
+            return d(ASK, f"untrusted content from {src} was read; owner must confirm")
+    except Exception:
+        pass
     return d(ALLOW, cls.reason)
 
 
@@ -270,6 +286,8 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
     if grant is not None:
         ok, why = consume_grant(grant, tool, args)
         dec = evaluate(tool, args, kind=kind)
+        if ok and _killswitch_active() and dec.action == DENY:
+            ok, why = False, "emergency stop is active"       # review L1
         audit("grant_use", dec, source=source, ok=ok, why=why)
         if ok:
             return True, None
@@ -311,9 +329,10 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
 
 # Argument names that say WHAT is affected. They are shown first and never
 # clipped, so a long harmless field cannot push the real target off the HUD.
-_TARGET_KEYS = ("action", "path", "file_path", "dst", "dst_dir", "output_path",
+_TARGET_KEYS = ("action", "goal", "criteria", "cron", "every_minutes", "at",
+                "path", "file_path", "dst", "dst_dir", "output_path",
                 "url", "host", "to", "recipient", "recipients", "command",
-                "code", "name", "id", "amount")
+                "code", "id", "amount")
 
 
 def _describe(tool: str, args: dict, dec: Decision) -> str:
@@ -324,7 +343,9 @@ def _describe(tool: str, args: dict, dec: Decision) -> str:
         except Exception:
             return str(v)
     first = [f"{k}={j(args[k])}" for k in _TARGET_KEYS if k in args]
-    rest = {k: v for k, v in args.items() if k not in _TARGET_KEYS}
+    if "name" in args:                       # a label: capped so it cannot push targets off (M4)
+        first.append(f"name={j(str(args['name'])[:60])}")
+    rest = {k: v for k, v in args.items() if k not in _TARGET_KEYS and k != "name"}
     tail = j(rest) if rest else ""
     room = max(0, 280 - sum(len(x) + 1 for x in first))
     if len(tail) > room:

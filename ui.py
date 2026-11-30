@@ -8316,7 +8316,9 @@ class JarvisUI:
         """Thread-safe: raise the irreversible-action gate. Called from action
         handlers running in executor threads, so it goes through a signal.
         `token` binds the banner's answer to this exact request."""
-        self._win._confirm_sig.emit(str(title)[:120], str(detail)[:300], str(token or ""))
+        # 1200 chars: an approval must be able to show the full target (e.g. a
+        # scheduled goal); the banner word-wraps (Phase 1 review M4).
+        self._win._confirm_sig.emit(str(title)[:120], str(detail)[:1200], str(token or ""))
 
     def hide_confirm(self) -> None:
         """Thread-safe: take the gate down."""

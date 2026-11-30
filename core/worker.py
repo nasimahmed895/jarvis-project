@@ -765,7 +765,7 @@ class TaskWorker:
         Never replans a task that contains a REFUSED step: the replanner
         does not know about the refusal and could route around it."""
         try:
-            if any(st.get("status") == "failed" and _refusal.is_refusal(st.get("error") or "")
+            if any(st.get("status") == "failed" and _refusal.is_refusal_record(st.get("error") or "")
                    for st in _tasks.task_steps(task_id)):
                 _journal.write("replan_skip", task_id=task_id, reason="task has a refused step")
                 return False

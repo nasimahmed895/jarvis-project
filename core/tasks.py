@@ -179,6 +179,9 @@ def _init_schema() -> None:
         "ALTER TABLE tasks ADD COLUMN kind TEXT DEFAULT NULL",
         "ALTER TABLE steps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE steps ADD COLUMN worker TEXT DEFAULT NULL",
+        # Phase 1 review H1/H2: prompt-injection taint per task, persisted
+        # so it survives a restart and is inherited by tasks created from it.
+        "ALTER TABLE tasks ADD COLUMN tainted_by TEXT DEFAULT NULL",
     ):
         try:
             _DB.execute(ddl)
@@ -249,8 +252,36 @@ def create_task(goal: str, parent_id: int | None = None,
         )
         _DB.commit()
         new_id = int(cur.lastrowid)
+    for hook in list(_CREATE_HOOKS):
+        try:
+            hook(new_id)
+        except Exception:
+            pass
     _notify_subscribers()
     return new_id
+
+
+_CREATE_HOOKS: list = []
+
+
+def add_create_hook(cb) -> None:
+    """`cb(task_id)` after every new task row (core.taint uses it to pass the
+    creating context's taint on to the new task)."""
+    if cb not in _CREATE_HOOKS:
+        _CREATE_HOOKS.append(cb)
+
+
+def set_tainted(task_id: int, source: str) -> None:
+    with _DB_LOCK:
+        _DB.execute("UPDATE tasks SET tainted_by=COALESCE(tainted_by, ?) WHERE id=?",
+                    (str(source)[:120], int(task_id)))
+        _DB.commit()
+
+
+def tainted_by(task_id: int) -> str | None:
+    with _DB_LOCK:
+        row = _DB.execute("SELECT tainted_by FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+    return (row["tainted_by"] if row else None) or None
 
 
 def set_task_priority(task_id: int, priority: int) -> bool:

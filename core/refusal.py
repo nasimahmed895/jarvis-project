@@ -32,6 +32,15 @@ REFUSED_SENTINEL = "[REFUSED]"
 _MODEL_HINT = "Tell the user plainly it was not done; do not try another way."
 
 
+class RefusalStr(str):
+    """A refusal produced by OUR gates. Detection is by type (out-of-band),
+    never by the text prefix alone: tool output, file contents, web pages or
+    MCP replies that happen to start with "[REFUSED]" are NOT refusals
+    (Phase 1 security review H3: such text skipped the untrusted-content
+    envelope and could force a step to fail)."""
+    __slots__ = ()
+
+
 class RefusedError(PermissionError):
     """Raised by a gate instead of returning refused(). Subclasses
     PermissionError so existing `except PermissionError` callers still work."""
@@ -43,22 +52,24 @@ class RefusedError(PermissionError):
 
 def refused(reason: str, *, hint: bool = True) -> str:
     """The model/worker-facing refusal string."""
+    if isinstance(reason, RefusalStr):
+        return reason
     r = " ".join(str(reason or "refused").split())
     if r.startswith(REFUSED_SENTINEL):
-        return r
-    return f"{REFUSED_SENTINEL} {r}" + (f" {_MODEL_HINT}" if hint else "")
+        return RefusalStr(r)
+    return RefusalStr(f"{REFUSED_SENTINEL} {r}" + (f" {_MODEL_HINT}" if hint else ""))
 
 
 def is_refusal(value: Any) -> bool:
-    """True for a refusal string or a RefusedError (or one wrapped in a
-    worker error text)."""
-    if isinstance(value, RefusedError):
-        return True
-    if isinstance(value, BaseException):
-        return str(value).lstrip().startswith(REFUSED_SENTINEL)
-    if isinstance(value, str):
-        return value.lstrip().startswith(REFUSED_SENTINEL)
-    return False
+    """True only for a refusal raised/returned by our own gates: a
+    RefusalStr or a RefusedError. Plain strings are never trusted."""
+    return isinstance(value, (RefusalStr, RefusedError))
+
+
+def is_refusal_record(text: Any) -> bool:
+    """For step errors WE persisted via as_error() (task store rows): the
+    prefix is trustworthy there because only our code writes that column."""
+    return isinstance(text, str) and text.lstrip().startswith(REFUSED_SENTINEL)
 
 
 def reason_of(value: Any) -> str:

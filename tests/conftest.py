@@ -71,3 +71,21 @@ def _reset_prompt_injection_taint():
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_killswitch_flag(tmp_path, monkeypatch):
+    """The killswitch now persists to a flag file (Phase 1 review H4): never
+    let a test write ~/.jarvis_killswitch in the real home directory."""
+    try:
+        from core import killswitch
+        monkeypatch.setattr(killswitch, "_FLAG_PATH", tmp_path / ".jarvis_killswitch_test")
+        killswitch._flag_cache_at = 0.0
+    except Exception:
+        pass
+    yield
+    try:
+        from core import killswitch
+        killswitch.reset()
+    except Exception:
+        pass

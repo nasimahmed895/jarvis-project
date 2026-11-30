@@ -330,6 +330,11 @@ def publish(text: str, *, kind: str = "info", dedup_key: str | None = None,
             fallback: Callable[[str], Any] | None = None) -> bool:
     """Durably queue a user-facing notification. Without an app queue, call
     `fallback(text)` (old behaviour). Returns True when queued."""
+    try:   # review L3: never persist or push secrets to the phone
+        from core.providers.redact import redact
+        text = redact(str(text))[:500]
+    except Exception:
+        text = str(text)[:500]
     q = _app_queue
     if q is None:
         if fallback is not None:
@@ -340,6 +345,21 @@ def publish(text: str, *, kind: str = "info", dedup_key: str | None = None,
         return False
     q.enqueue({"kind": kind, "text": text, "at": time.time()}, dedup_key=dedup_key)
     return True
+
+
+RETENTION_S = 7 * 24 * 3600
+
+
+def purge_delivered(q: "NotifyQueue", now: float | None = None) -> int:
+    """Delete delivered rows older than RETENTION_S (dedup keys of recent
+    rows are kept so a repeat stays deduplicated)."""
+    now = now if now is not None else time.time()
+    with q._lock:
+        cur = q._conn.execute(
+            "DELETE FROM notifications WHERE status='delivered' AND created_at<?",
+            (now - RETENTION_S,))
+        q._conn.commit()
+        return cur.rowcount
 
 
 def start_drain_thread(interval_s: float = 2.0) -> bool:
@@ -356,6 +376,7 @@ def start_drain_thread(interval_s: float = 2.0) -> bool:
                 if q is not None:
                     try:
                         q.drain()
+                        purge_delivered(q)
                     except Exception as e:  # never kill the loop
                         _log.error("notify drain failed: %s", type(e).__name__)
                 _drain_stop.wait(interval_s)

@@ -98,6 +98,14 @@ def trigger(reason: str, *, _journal_event: bool = True) -> None:
         _reason = reason or "unspecified"
         _triggered_at = time.time()
         listeners = list(_listeners)
+    # Persist (Phase 1 review H4): an emergency stop must survive a crash or
+    # restart; only reset() removes the flag. Written outside the lock.
+    if reason != "flag-file":
+        try:
+            _FLAG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _FLAG_PATH.write_text(f"{_reason}\n{_triggered_at}\n", encoding="utf-8")
+        except OSError as e:
+            _log.error("killswitch flag not persisted: %s", type(e).__name__)
     _log.error("killswitch_triggered", extra={"reason": _reason})
     if _journal_event:
         _journal.write("killswitch_trigger", reason=_reason)

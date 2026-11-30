@@ -431,7 +431,10 @@ def resolve(accepted: bool, approver: str = "hud", *, token: Optional[str] = Non
             with step_scope(p.step_id):
                 result = p.run() or "Done."
             _log(f"SYS: Confirmed — {p.title}. {result}")
-            _emit(p, "done", approved=True, result=str(result))
+            # Keep the type: a RefusalStr from an approved re-run must reach
+            # the worker as a refusal, not as plain success text.
+            _emit(p, "done", approved=True,
+                  result=result if isinstance(result, str) else str(result))
         except Exception as e:
             from core.refusal import is_refusal, reason_of
             if is_refusal(e):

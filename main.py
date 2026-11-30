@@ -977,6 +977,7 @@ class JarvisLive:
     _WORKER_FORBIDDEN = {
         "agent", "screen_process", "vision_stream", "close_camera",
         "manage_monitor", "shutdown_jarvis",
+        "schedule",          # review H1: unattended work never manages schedules
     }
 
     def _all_declarations(self) -> list[dict]:
@@ -1022,7 +1023,7 @@ class JarvisLive:
         _out = await self._agent_dispatch_body(tool, args)
         try:          # P1.7: envelope outside content, taint the task
             from core import taint as _taint
-            _out = _taint.after_result(tool, args, _out)
+            _out = _taint.after_result(tool, args, _out, kind=self._tool_kind(tool, worker=True))
         except Exception:
             pass
         return _out
@@ -1547,7 +1548,8 @@ class JarvisLive:
             # worker's outcome listener) need the tool's own result text.
             resp = getattr(out, "response", None)
             if isinstance(resp, dict):
-                return str(resp.get("result", "Done."))
+                r = resp.get("result", "Done.")
+                return r if isinstance(r, str) else str(r)    # keeps RefusalStr
             return out
         return _run
 
@@ -1960,7 +1962,7 @@ class JarvisLive:
         # P1.7: outside content is enveloped as data and taints the context.
         try:
             from core import taint as _taint
-            result = _taint.after_result(name, args, result)
+            result = _taint.after_result(name, args, result, kind=self._tool_kind(name))
         except Exception:
             pass
         return types.FunctionResponse(
@@ -3159,6 +3161,14 @@ class JarvisLive:
                     self._vstream_prev_hist = None
 
                     print("[JARVIS] Connected.")
+                    if not _resumed_with:
+                        # A NEW conversation: injected text from the previous
+                        # one is no longer in the model's context (review M3).
+                        try:
+                            from core import taint as _taint
+                            _taint.clear()
+                        except Exception:
+                            pass
                     if _resumed_with:
                         # Say it plainly: the difference between "it reconnected"
                         # and "it reconnected and still knows what we were doing"

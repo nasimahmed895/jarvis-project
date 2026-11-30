@@ -58,7 +58,7 @@ TERMINAL_TASK_STATUSES = ("done", "failed", "cancelled")
 MAX_GOAL_CHARS = 2000
 # Tools a goal's plan must never use: the goal tool itself (a plan that
 # delegates a goal that plans a goal ...).
-EXCLUDED_TOOLS = frozenset({"goal"})
+EXCLUDED_TOOLS = frozenset({"goal", "schedule"})   # review H1: plans never manage schedules
 
 # Observation budget handed to verification (the judge keeps the last 6000).
 OBSERVATION_TOTAL_CHARS = 5500
@@ -370,7 +370,7 @@ class GoalRunner:
     def _refused_steps(self, task_id: int) -> list:
         try:
             return [s for s in _tasks.task_steps(task_id)
-                    if s.get("status") == "failed" and _refusal.is_refusal(s.get("error") or "")]
+                    if s.get("status") == "failed" and _refusal.is_refusal_record(s.get("error") or "")]
         except Exception:
             return []
 
@@ -645,7 +645,18 @@ def scheduled_fire(row: dict, slot_key: str) -> str:
     except Exception:
         meta = {}
     criteria = meta.get("criteria") if isinstance(meta, dict) else None
-    run = runner.delegate(str(row.get("goal") or ""), criteria or None)
+    # Review H1: a schedule created from a tainted conversation passes that
+    # taint to every goal it starts; an untainted one starts explicitly clean
+    # (it must not pick up whatever the live conversation is doing now).
+    from core import taint as _taint
+    with _taint.inherit_scope((meta.get("tainted_by") if isinstance(meta, dict) else None) or ""):
+        run = runner.delegate(str(row.get("goal") or ""), criteria or None)
+    if criteria:
+        try:   # review L4: criteria came through a tool call, not typed by the owner
+            runner.store.add_note(run.id, "acceptance criteria were supplied via the schedule "
+                                          "(model tool call); they are not owner-authored")
+        except Exception:
+            pass
     if runner._notify is not None:
         try:
             runner._notify(f"SYS: Scheduled '{_clip(row.get('name') or row.get('goal'), 40)}' "
