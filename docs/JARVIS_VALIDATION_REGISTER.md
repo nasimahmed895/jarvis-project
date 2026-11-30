@@ -43,6 +43,11 @@ Definitions:
 | RAM-aware concurrency (P1.8) | ✅ | ✅ | — | — | ✗ | micro-task path DEFERRED |
 | Durable notifications (P1.9) | ✅ | ✅ | — | — | ✗ | |
 | Unknown verifier fails (P1.10) | ✅ | ✅ | — | — | ✗ | |
+| Tool contract suite over all 73 tools (P2-02) | ✅ | ✅ | — | — | ✗ | `tests/contract`; per-tool matrix `JARVIS_PHASE_2_TEST_MATRIX.md` |
+| YouTube / weather / Retina / send_message fixes (P2-03) | ✅ | ✅ | — | — | ✗ | `test_broken_tools_fixed.py`; network/hardware pending |
+| Bounded tool calls, typed failures, no duplicate side effects (P2-04) | ✅ | ✅ | — | — | ✗ | `test_tool_reliability.py` |
+| Generated-code validator, no shell injection (P2-05) | ✅ | ✅ | — | — | ✗ | `test_script_execution_safety.py` |
+| credential.login same-host + LVL3 | ✅ | ✅ | — | — | ✗ | `test_credential_and_vision.py` |
 | Business Manager, roles, connectors, Android, offline voice | ✗ | ✗ | ✗ | ✗ | ✗ | Phases 4–5 |
 
 ## Pending real-Mac validation (final stage)
@@ -79,5 +84,19 @@ Each item lists the procedure source. Nothing here is complete.
 | V1-07 | Worker concurrency drops under real memory pressure on the 8 GB Mac | hardware |
 | V1-08 | Two-provider independent judge (`tests/live`) | **paid second key** |
 
+### Added by Phase 2
+| ID | Check | Needs |
+|---|---|---|
+| V2-01 | YouTube summary of a real video (1.x transcript API) | network |
+| V2-02 | Weather for a real city returns real conditions | network |
+| V2-03 | screen_click lands on the right element on the Retina display | Mac, Accessibility |
+| V2-04 | iMessage send via Messages | Mac, Automation permission, a test recipient |
+| V2-05 | Blind Telegram/Discord send says "unverified" | Mac apps installed |
+| V2-06 | Desktop generated-code banner shows the FULL code and runs only after CONFIRM | owner |
+| V2-07 | dev_agent creates `<project>/.venv` and runs the project with it | Mac, network |
+| V2-08 | credential login on a real site with a sandbox account | owner account |
+
 ## Change log
 - 2026-11-30: created at the end of Phase 0; Phase 0 frozen on `dev/phase-0`.
+- 2026-11-30: Phase 1 rows and V1 checks (`dev/phase-1`).
+- 2026-11-30: Phase 2 rows and V2 checks (`dev/phase-2`).
