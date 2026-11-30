@@ -42,12 +42,13 @@ _MIN_SUPPORT = 3
 _SLOT_TOLERANCE_MIN = 30
 
 
-def read_history(days: int = 30, directory: Path | None = None) -> list[dict]:
+def read_history(days: int = 30, directory: Path | None = None,
+                 today: _dt.date | None = None) -> list[dict]:
     """Walk the journal directory and return events from the last `days`."""
     d = directory or _JOURNAL_DIR
     if not d.exists():
         return []
-    cutoff = _dt.date.today() - _dt.timedelta(days=days)
+    cutoff = (today or _dt.date.today()) - _dt.timedelta(days=days)
     out: list[dict] = []
     for p in sorted(d.glob("*.jsonl")):
         try:
@@ -74,10 +75,10 @@ def suggest(days: int = 30,
             min_support: int = _MIN_SUPPORT,
             today: _dt.date | None = None) -> list[dict]:
     """Produce suggestion dicts from recent journal history."""
-    events = read_history(days=days, directory=directory)
+    today = today or _dt.date.today()
+    events = read_history(days=days, directory=directory, today=today)
     if not events:
         return []
-    today = today or _dt.date.today()
     buckets = _group_by_goal(events)
     out: list[dict] = []
     for goal, rows in buckets.items():
