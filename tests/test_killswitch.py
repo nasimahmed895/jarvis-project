@@ -101,21 +101,33 @@ class KillswitchWorkerIntegration(unittest.IsolatedAsyncioTestCase):
         tasks._SUBSCRIBERS.clear()
         self._patch.stop()
 
-    async def test_worker_stops_when_killswitch_arms(self):
+    async def test_worker_halts_under_killswitch_and_resumes_after_reset(self):
+        """Phase 1 / P1.6: the worker no longer exits (which left the session
+        without a worker until reconnect); it cancels in-flight work,
+        dispatches nothing while the switch is active, and resumes on reset."""
+        calls = []
+
         async def dispatch(tool, args):
+            calls.append(tool)
             await asyncio.sleep(0.05)
             return "ok"
 
         w = TaskWorker(dispatch=dispatch, notify=lambda _m: None)
-        tid = tasks.create_task("doomed")
-        tasks.add_step(tid, 1, "v", "echo", {}, [])
         run_task = asyncio.create_task(w.run())
-        await asyncio.sleep(0.05)
         killswitch.trigger("test-stop")
-        try:
-            await asyncio.wait_for(run_task, timeout=2.0)
-        except asyncio.TimeoutError:
-            self.fail("worker did not stop under killswitch within 2s")
+        tid = tasks.create_task("held")
+        sid = tasks.add_step(tid, 1, "v", "echo", {}, [])
+        await asyncio.sleep(1.2)
+        self.assertEqual(calls, [])                          # nothing dispatched
+        self.assertFalse(run_task.done())                    # still alive
+        killswitch.reset()
+        for _ in range(60):
+            if tasks.get_step(sid)["status"] == "done":
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(tasks.get_step(sid)["status"], "done")
+        w.stop()
+        await asyncio.wait_for(run_task, timeout=3.0)
 
 
 if __name__ == "__main__":

@@ -1051,6 +1051,28 @@ class DashboardServer:
                                  "sessions_revoked": out["sessions"],
                                  "sockets_closed": out["sockets"]})
 
+        @app.post("/api/killswitch")
+        async def remote_killswitch(req: Request):
+            """Emergency stop from the phone (P1.6). TRIGGER ONLY: resetting
+            needs the owner at the Mac (HUD), so a stolen token can stop
+            JARVIS but never resume it."""
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            try:
+                body = await req.json()
+            except Exception:
+                body = {}
+            action = str((body or {}).get("action", "trigger")).lower() if isinstance(body, dict) else "trigger"
+            from core import killswitch
+            if action == "status":
+                st = killswitch.status()
+                return JSONResponse({"ok": True, "active": bool(st.get("active"))})
+            if action != "trigger":
+                return JSONResponse({"error": "reset is only possible on the HUD"}, status_code=403)
+            killswitch.trigger("remote dashboard")
+            asyncio.create_task(self.broadcast({"type": "sys", "text": "EMERGENCY STOP engaged."}))
+            return JSONResponse({"ok": True, "active": True})
+
         @app.post("/api/logout")
         async def logout(req: Request):
             """Revoke the caller's session token (and its device pairing when

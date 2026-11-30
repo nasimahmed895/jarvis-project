@@ -109,6 +109,14 @@ _grants: dict[str, Grant] = {}
 _grants_lock = threading.Lock()
 
 
+def _killswitch_active() -> bool:
+    try:
+        from core import killswitch
+        return bool(killswitch.is_active())
+    except Exception:
+        return False
+
+
 # ----------------------------------------------------------------- policy file
 def _owner_policy() -> dict:
     """config/approval_policy.json (owner-edited; protected from the model by
@@ -151,6 +159,11 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
 
     if not tool or kind == UNKNOWN:
         return d(DENY, "unknown tool: not in any registry (deny by default)")
+    if _killswitch_active() and cls.level >= 2:
+        # Emergency stop (P1.6): nothing that changes anything runs, from any
+        # caller (voice, worker, scheduler, remote). Read-only stays allowed
+        # so the owner can still ask what state things are in.
+        return d(DENY, "emergency stop is active; only read-only actions are allowed")
     if tool in _names(pol, "deny"):
         return d(DENY, "blocked by owner policy")
     if kind in (MCP, PLUGIN):

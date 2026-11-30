@@ -281,9 +281,12 @@ class TaskWorker:
     async def _tick(self) -> None:
         # Honor the emergency stop before anything else.
         if _killswitch.is_active():
+            # Emergency stop (P1.6): cancel in-flight work and dispatch
+            # nothing new, but stay alive so ticking resumes after the owner
+            # resets the switch (it used to stop the worker for the rest of
+            # the Live session).
             for t in list(self._inflight.values()):
                 t.cancel()
-            self._stop.set()
             return
         self._sweep_awaiting()
         # Reap finished dispatches.

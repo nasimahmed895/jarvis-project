@@ -5937,6 +5937,21 @@ class MainWindow(QMainWindow):
         """)
         self._interrupt_btn.clicked.connect(self._do_interrupt)
         hints.addWidget(self._interrupt_btn)
+        # Emergency stop (P1.6): halts every non-read-only action from any
+        # source (voice, worker, scheduler, phone). Ctrl+Shift+K toggles.
+        self._killswitch_btn = QPushButton("⛔ STOP ALL")
+        self._killswitch_btn.setFont(QFont(SANS(), 8, QFont.Weight.DemiBold))
+        self._killswitch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._killswitch_btn.setToolTip("Emergency stop: no actions run until you resume (Ctrl+Shift+K)")
+        self._killswitch_btn.clicked.connect(self._toggle_killswitch)
+        hints.addWidget(self._killswitch_btn)
+        try:
+            from PyQt6.QtGui import QKeySequence, QShortcut
+            self._killswitch_sc = QShortcut(QKeySequence("Ctrl+Shift+K"), self)
+            self._killswitch_sc.activated.connect(self._toggle_killswitch)
+        except Exception:
+            pass
+        self._style_killswitch_btn()
         outer.addLayout(hints)
         return w
 
@@ -7916,6 +7931,38 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(cmd,), daemon=True).start()
 
     # ────────────────────────────────────────────────────────────────────────────
+
+    def _style_killswitch_btn(self):
+        try:
+            from core import killswitch
+            on = killswitch.is_active()
+        except Exception:
+            on = False
+        self._killswitch_btn.setText("▶ RESUME" if on else "⛔ STOP ALL")
+        self._killswitch_btn.setStyleSheet(
+            f"QPushButton {{ background: {'#5a0000' if on else 'transparent'}; "
+            f"color: {'#ffffff' if on else C.ACC}; border: 1px solid {C.ACC}; "
+            f"border-radius: 3px; padding: 0 6px; }}")
+
+    def _toggle_killswitch(self):
+        try:
+            from core import killswitch
+        except Exception as e:
+            self._log.append_log(f"ERR: Emergency stop unavailable — {e}")
+            return
+        if not killswitch.is_active():
+            killswitch.trigger("HUD")
+            self._log.append_log("SYS: EMERGENCY STOP — no actions will run until you resume.")
+        else:
+            from PyQt6.QtWidgets import QMessageBox
+            ok = QMessageBox.question(
+                self, "Resume JARVIS", "Resume normal operation? Actions will be allowed again.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+            if ok:
+                killswitch.reset()
+                self._log.append_log("SYS: Emergency stop cleared — resumed.")
+        self._style_killswitch_btn()
 
     def _do_interrupt(self):
         if self.on_interrupt:
