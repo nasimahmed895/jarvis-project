@@ -334,6 +334,15 @@ def _get_api_key() -> str:
     env = os.environ.get("GEMINI_API_KEY", "").strip()
     if env:
         return env
+    # The setup screen writes config/api_keys.json, so it wins over the
+    # keychain: a key re-entered after "API key invalid" must take effect.
+    try:
+        with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+            key = str(json.load(f).get("gemini_api_key") or "").strip()
+    except Exception:
+        key = ""
+    if key:
+        return key
     try:
         from core import gemini as _gm
         key = (_gm.api_key(refresh=True) or "").strip()
@@ -1004,7 +1013,11 @@ class JarvisLive:
                 lambda g, a: self._agent_dispatch(tool, a, _grant=g)),
         )
         if not _ok:
-            return _gate_text
+            if str(_gate_text).startswith(confirm_gate.PENDING_SENTINEL):
+                return _gate_text          # parks the step as awaiting_user
+            # A refusal is a FAILED step, not a result: returning the text
+            # would let the worker mark it done and verification pass.
+            raise PermissionError(_gate_text)
         loop = asyncio.get_event_loop()
         # Blocking tools run via run_in_thread so the worker-step context
         # (unattended-step marker, approval->step linking) reaches the thread.
@@ -1512,8 +1525,14 @@ class JarvisLive:
         loop = self._loop
 
         def _run(grant, frozen_args):
+            if loop is None or loop.is_closed():
+                raise RuntimeError("the session that requested this approval has ended")
             fut = asyncio.run_coroutine_threadsafe(coro_factory(grant, frozen_args), loop)
-            out = fut.result(timeout=900)
+            try:
+                out = fut.result(timeout=900)
+            except TimeoutError:
+                fut.cancel()
+                raise
             # The live path returns a FunctionResponse; the owner (and the
             # worker's outcome listener) need the tool's own result text.
             resp = getattr(out, "response", None)
@@ -1525,6 +1544,11 @@ class JarvisLive:
     async def _execute_tool_inner(self, fc, _grant=None) -> types.FunctionResponse:
         name = fc.name
         args = dict(fc.args or {})
+        # Defaults the dispatcher fills in must exist BEFORE the gate hashes
+        # the arguments, so what runs is exactly what was evaluated/approved.
+        if (name == "file_processor" and not args.get("file_path")
+                and getattr(self.ui, "current_file", None)):
+            args["file_path"] = self.ui.current_file
 
         # ── Central gate: before ANY handler (inline, action, MCP, plugin) ──
         _ok, _gate_text = central_policy.authorize(
@@ -1547,7 +1571,11 @@ class JarvisLive:
         # data: the console gets the tool name and argument names only.
         print(f"[JARVIS] 🔧 {name}  args={sorted(args)}")
         try:
-            agent_journal.write("voice_tool_call", tool=name, args=args)
+            # Journal is readable from the dashboard: secrets redacted and
+            # long values clipped (message bodies, documents).
+            from core.providers.redact import redact as _jr
+            agent_journal.write("voice_tool_call", tool=name, args={
+                k: (_jr(v)[:120] if isinstance(v, str) else v) for k, v in args.items()})
         except Exception:
             # Journal failures are diagnostic; the tool-call cycle must proceed
             # even if the journal is unwritable (disk full, path clobbered).
@@ -3013,6 +3041,12 @@ class JarvisLive:
         try:
             from core import input_guard
             _ig = input_guard.install()
+            if _platform.system() == "Darwin":
+                try:
+                    import AppKit as _ak, Quartz as _qz  # noqa: F401  (provenance check)
+                    _ig["provenance"] = True
+                except Exception:
+                    _ig["provenance"] = False
             startup_status.record(
                 "click_spoof_guard",
                 startup_status.OK if all(_ig.values()) else startup_status.DEGRADED,
@@ -3348,6 +3382,9 @@ class JarvisLive:
                                               "missing")
                     else:
                         self.ui.write_log("ERR: API key invalid — please re-enter your key.")
+                        if os.environ.get("GEMINI_API_KEY", "").strip():
+                            self.ui.write_log("SYS: GEMINI_API_KEY is set in the environment and "
+                                              "overrides the key you enter; unset it to use the setup screen.")
                         startup_status.record("gemini_api_key", startup_status.CRITICAL,
                                               "rejected by the API")
                     self.ui.set_state("SLEEPING")
@@ -3417,6 +3454,11 @@ def _shutdown_subsystems(jarvis) -> None:
 
 def main():
     init_logging()                 # file log (logs/jarvis.log) from the first line
+    try:                           # before actions/MCP spawn anything (C4)
+        from core import input_guard as _ig_early
+        _ig_early.install()
+    except Exception as e:
+        print(f"[JARVIS] input guard not installed early: {type(e).__name__}")
     ui = JarvisUI("face.png")
     holder = {"jarvis": None}
 

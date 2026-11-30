@@ -423,8 +423,8 @@ class GoalRunner:
             try:
                 self.reconcile()
             except Exception as exc:          # never silent; the next start retries
-                _log.error("goal reconcile failed: %s: %s", type(exc).__name__, exc)
-                self._rec_errors.append(f"{type(exc).__name__}: {_clip(exc, 200)}")
+                _log.error("goal reconcile failed: %s: %s", type(exc).__name__, _redact(exc))
+                self._rec_errors.append(f"{type(exc).__name__}: {_clip(_redact(exc), 200)}")
             with self._rec_lock:
                 if self._rec_again and not self._rec_stop.is_set():
                     self._rec_again = False

@@ -241,9 +241,12 @@ def test_worker_mcp_and_plugin_calls_park_awaiting_user(loop, hud):
     assert wait_outcome(hud)[0]["status"] == "done" and ran == [{"path": "/a"}]
 
 
-def test_worker_unknown_tool_denied(loop, hud):
+def test_worker_unknown_tool_denied_fails_the_step(loop, hud):
+    """A refusal must FAIL the step (raise), never come back as a result the
+    worker would mark done."""
     h, ran = mk(loop)
-    assert worker(h, loop, "evil", {}).startswith("Not done")
+    with pytest.raises(PermissionError, match="Not done"):
+        worker(h, loop, "evil", {})
 
 
 def test_worker_lvl3_delete_is_gated(loop, hud):

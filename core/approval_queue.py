@@ -42,7 +42,7 @@ from typing import Any
 STATUSES = ("pending", "approved", "denied", "expired", "superseded", "consumed")
 
 #: Human-facing front ends that may record a decision.
-APPROVERS = frozenset({"hud", "dashboard", "user"})
+APPROVERS = frozenset({"hud"})   # Phase 0 / C4: only the on-screen HUD approves
 
 DEFAULT_TTL_SECONDS = 90.0
 

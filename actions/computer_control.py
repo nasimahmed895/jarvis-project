@@ -271,13 +271,17 @@ def _focus_window(title: str) -> str:
             return f"focus_window (Windows) failed: {e}"
 
     if os_name == "mac":
-        script = (
-            f'tell application "System Events" to '
-            f'set frontmost of (first process whose name contains "{title}") to true'
-        )
+        # The title is passed as an argv DATA item, never spliced into the
+        # script source: a quote in a model-supplied title used to break out
+        # of the string literal and run `do shell script` (Phase 0 review).
         try:
             subprocess.run(
-                ["osascript", "-e", script],
+                ["osascript",
+                 "-e", "on run argv",
+                 "-e", 'tell application "System Events" to set frontmost of '
+                       '(first process whose name contains (item 1 of argv)) to true',
+                 "-e", "end run",
+                 str(title)],
                 capture_output=True, timeout=5,
             )
             time.sleep(0.3)

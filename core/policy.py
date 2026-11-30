@@ -274,7 +274,7 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
 
     text = _confirm.request(
         key=f"policy-{dec.key}",
-        title=title or f"Allow {dec.key}?",
+        title=title or f"Allow {_printable(dec.key, 60)}?",
         detail=detail or _describe(tool, frozen, dec),
         run=_run, category=f"lvl{dec.level}", tool=tool,
         args={"tool": tool, "args": frozen},
@@ -285,12 +285,29 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
     return False, text
 
 
+# Argument names that say WHAT is affected. They are shown first and never
+# clipped, so a long harmless field cannot push the real target off the HUD.
+_TARGET_KEYS = ("action", "path", "file_path", "dst", "dst_dir", "output_path",
+                "url", "host", "to", "recipient", "recipients", "command",
+                "code", "name", "id", "amount")
+
+
 def _describe(tool: str, args: dict, dec: Decision) -> str:
-    """HUD detail line: the exact arguments the owner is approving, clipped."""
-    try:
-        shown = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
-    except Exception:
-        shown = str(args)
-    if len(shown) > 220:
-        shown = shown[:217] + "..."
-    return f"{dec.reason}. {tool} {shown}"
+    """HUD detail line: target fields first and in full, then the rest."""
+    def j(v):
+        try:
+            return json.dumps(v, ensure_ascii=False, default=str)
+        except Exception:
+            return str(v)
+    first = [f"{k}={j(args[k])}" for k in _TARGET_KEYS if k in args]
+    rest = {k: v for k, v in args.items() if k not in _TARGET_KEYS}
+    tail = j(rest) if rest else ""
+    room = max(0, 280 - sum(len(x) + 1 for x in first))
+    if len(tail) > room:
+        tail = tail[: max(0, room - 3)] + "..." if room > 3 else ""
+    return f"{_printable(tool, 60)}: " + " ".join(first + ([tail] if tail else []))
+
+
+def _printable(text: str, n: int) -> str:
+    s = "".join(ch if ch.isprintable() else "?" for ch in str(text))
+    return s if len(s) <= n else s[: n - 3] + "..."

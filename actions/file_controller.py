@@ -106,13 +106,31 @@ _PROTECTED_DIRS_PROJECT = ("config", "core", "actions", "plugins", "memory", "da
 _PROTECTED_ROOT_SUFFIXES = (".py", ".sh", ".bat", ".cmd", ".command")
 _PROTECTED_SUFFIXES = (".sqlite", ".sqlite-wal", ".sqlite-shm", ".db", ".db-wal", ".db-shm")
 _PROTECTED_NAMES = {".memory_key", "api_keys.json"}
-_PROTECTED_HOME_DIRS = (".ssh", ".aws", ".gnupg", ".config/gcloud", "Library/Keychains")
+_PROTECTED_HOME_DIRS = (".ssh", ".aws", ".gnupg", ".config/gcloud", "Library/Keychains",
+                        # Phase 0 review: places the OS / shell / Python run
+                        # automatically - a no-prompt write there is code execution.
+                        "Library/LaunchAgents", "Library/LaunchDaemons",
+                        "Library/Application Support/com.apple.backgroundtaskmanagementagent",
+                        ".config/autostart", ".config/systemd", ".claude",
+                        "Library/Python")
+# Auto-executed files wherever they live.
+_PROTECTED_EXEC_NAMES = {
+    ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile",
+    ".profile", ".bash_login", ".login", ".cshrc", ".tcshrc", ".inputrc",
+    "sitecustomize.py", "usercustomize.py", ".pythonrc", ".pythonstartup",
+}
+_PROTECTED_EXEC_SUFFIXES = (".pth",)
 
 
 def _is_protected_path(resolved: Path) -> bool:
     try:
         name = resolved.name.lower()
         if name in _PROTECTED_NAMES or name.endswith(_PROTECTED_SUFFIXES):
+            return True
+        if (name and name in _PROTECTED_EXEC_NAMES) or name.endswith(_PROTECTED_EXEC_SUFFIXES):
+            return True
+        # Any .claude / .git directory (agent hooks, git hooks) anywhere.
+        if any(part.lower() in (".claude", ".git") for part in resolved.parts):
             return True
         for d in _PROTECTED_DIRS_PROJECT:
             root = (_PROJECT_ROOT / d).resolve()

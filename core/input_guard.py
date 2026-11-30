@@ -41,6 +41,7 @@ _last_synthetic = 0.0
 _active = 0
 _installed = {"pyautogui": False, "subprocess": False}
 _blocked_count = 0
+_ui_procs: list = []            # live UI-scripting children (osascript ...)
 
 # pyautogui entry points that post input events.
 _PYAUTOGUI_FUNCS = (
@@ -102,6 +103,8 @@ def automation(what: str = ""):
 def human_input_plausible(now: Optional[float] = None) -> tuple:
     """(ok, reason). False while automation runs or just after it ran."""
     t = time.monotonic() if now is None else now
+    if _ui_scripting_running():
+        return False, "a UI-scripting process started by JARVIS is still running"
     with _lock:
         if _active > 0:
             return False, "automation is running"
@@ -156,9 +159,33 @@ def install_pyautogui_guard(module=None) -> bool:
     return True
 
 
+def _ui_scripting_running() -> bool:
+    """True while any UI-scripting child is alive. A child seen to have
+    exited stamps the quiet window at that moment (its last input may have
+    landed just now), so a delayed `sleep 5; click` cannot slip through."""
+    alive = False
+    with _lock:
+        keep = []
+        for p in _ui_procs:
+            try:
+                running = p.poll() is None
+            except Exception:
+                running = False
+            if running:
+                alive = True
+                keep.append(p)
+        exited = len(_ui_procs) - len(keep)
+        _ui_procs[:] = keep
+    if exited:
+        note_synthetic("ui-scripting-exit")
+    return alive
+
+
 def _is_ui_scripting(args) -> bool:
-    """osascript that drives the UI (System Events clicks/keystrokes),
-    or a known input-synthesis CLI."""
+    """osascript that can drive the UI, or a known input-synthesis CLI.
+    Conservative: osascript running a script FILE, stdin, or JavaScript (JXA
+    can post CGEvents) is treated as UI scripting, as is any System Events
+    reference (by name or bundle id)."""
     try:
         argv = list(args) if isinstance(args, (list, tuple)) else [str(args)]
     except Exception:
@@ -171,16 +198,26 @@ def _is_ui_scripting(args) -> bool:
     if head != "osascript":
         joined = " ".join(str(a) for a in argv).lower()
         return "osascript" in joined and "system events" in joined
-    body = " ".join(str(a) for a in argv[1:]).lower()
-    return "system events" in body and any(
-        w in body for w in ("click", "keystroke", "key code", "key down", "perform action"))
+    rest = [str(a) for a in argv[1:]]
+    body = " ".join(rest).lower()
+    if "system events" in body or "com.apple.systemevents" in body:
+        return True
+    if "-l" in rest or "javascript" in body:
+        return True                     # JXA: $.CGEventPost etc.
+    if "-e" not in rest:
+        return True                     # script file or stdin: cannot inspect
+    return False
 
 
 class _GuardedPopen(subprocess.Popen):          # type: ignore[misc]
     def __init__(self, args, *a, **k):
-        if _is_ui_scripting(args):
+        ui = _is_ui_scripting(args)
+        if ui:
             check_and_note("osascript-ui")
         super().__init__(args, *a, **k)
+        if ui:
+            with _lock:
+                _ui_procs.append(self)
 
 
 def install_subprocess_guard() -> bool:

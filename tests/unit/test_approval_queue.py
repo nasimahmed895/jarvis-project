@@ -49,13 +49,13 @@ def test_decide_rejects_non_ui_approver(q):
 
 def test_late_decision_cannot_approve(q):
     i = q.request("c", "t", {}, ttl=10, now=0)
-    assert q.decide(i, True, "user", now=11) is False
+    assert q.decide(i, True, "hud", now=11) is False
     assert q.get(i)["status"] == "expired"
 
 
 def test_deny(q):
     i = q.request("c", "t", {}, now=0)
-    assert q.decide(i, False, "dashboard", now=1)
+    assert q.decide(i, False, "hud", now=1)
     assert q.get(i)["status"] == "denied"
 
 

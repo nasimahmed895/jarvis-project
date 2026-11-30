@@ -193,11 +193,15 @@ def set_wallpaper(image_path: str) -> str:
             return f"Wallpaper set: {path.name}"
 
         elif _OS == "Darwin":
-            script = (
-                f'tell application "System Events" to tell every desktop to '
-                f'set picture to POSIX file "{path}"'
-            )
-            subprocess.run(["osascript", "-e", script], capture_output=True)
+            # Path passed as argv data, not spliced into AppleScript source.
+            subprocess.run(
+                ["osascript",
+                 "-e", "on run argv",
+                 "-e", 'tell application "System Events" to tell every desktop to '
+                       'set picture to POSIX file (item 1 of argv)',
+                 "-e", "end run",
+                 str(path)],
+                capture_output=True)
             return f"Wallpaper set: {path.name}"
 
         else:

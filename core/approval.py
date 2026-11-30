@@ -167,10 +167,13 @@ def _lookup_key(tool: str, args: dict | None) -> str:
     """Build the lookup key. For verb-dispatchers, the first arg that matches
     'action' / 'verb' / 'op' forms the suffix."""
     args = args or {}
-    for candidate in ("action", "verb", "op", "mode"):
-        v = args.get(candidate)
-        if isinstance(v, str) and v:
-            return f"{tool}.{v.lower().strip()}"
+    # ONLY "action": it is the parameter every verb-dispatcher handler
+    # actually reads. Falling back to verb/op/mode let a call such as
+    # game_updater {"mode": "list"} classify as the read-only "list" while the
+    # handler ran its default "update" (+ shutdown_when_done). Phase 0 review.
+    v = args.get("action")
+    if isinstance(v, str) and v.strip():
+        return f"{tool}.{v.lower().strip().replace(' ', '_').replace('-', '_')}"
     return tool
 
 

@@ -2220,7 +2220,12 @@ async function revokeDevices(){
 }
 async function logout(){
   // Revoke server-side first: deleting the local copy alone left the token valid.
-  try{ await _authFetch('/api/logout',{method:'POST'}); }catch(_){}
+  // forget_device: otherwise login.html silently signs back in with the
+  // stored device token and "Log out" does nothing on a paired phone.
+  try{ await _authFetch('/api/logout',{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({forget_device:true})}); }catch(_){}
+  try{ localStorage.removeItem('jarvis_device_token'); }catch(_){}
   sessionStorage.removeItem('jarvis_token');
   sessionStorage.removeItem('jarvis_key');
   location.replace('/login');

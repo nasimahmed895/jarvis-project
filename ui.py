@@ -2564,7 +2564,13 @@ class ConfirmBanner(_HudOverlay):
 
         self._yes, self._no = yes, no
         yes.setEnabled(False)
-        QTimer.singleShot(self.ARM_DELAY_MS, lambda: yes.setEnabled(True))
+        # Timer is a child of the banner: destroyed with it, so it can never
+        # fire on a deleted button (an unparented singleShot did, and PyQt6
+        # aborts the process on that RuntimeError).
+        self._arm_timer = QTimer(self)
+        self._arm_timer.setSingleShot(True)
+        self._arm_timer.timeout.connect(lambda: self._yes.setEnabled(True))
+        self._arm_timer.start(self.ARM_DELAY_MS)
 
     def _answer(self, accepted: bool) -> None:
         """Runs INSIDE the Qt dispatch of the click/key event, which is the

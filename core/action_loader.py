@@ -139,11 +139,21 @@ def _validate(module, filename: str) -> ActionRecord:
                             error="TOOL['description'] missing or empty.")
 
     parameters = tool.get("parameters", _DEFAULT_PARAMS)
+    # Several actions declare JSON-Schema style lowercase types ("object",
+    # "string"). Gemini's schema wants the upper-case enum; normalise instead
+    # of silently dropping the whole tool (Phase 0 / C1 finding: 7 actions,
+    # including habit and pdf_gen, never loaded in the real app).
+    if isinstance(parameters, dict):
+        parameters = _normalize_schema_types(parameters)
     if not isinstance(parameters, dict) or parameters.get("type") != "OBJECT":
         return ActionRecord(name=name, file=filename,
                             error="TOOL['parameters'] must be a dict with \"type\": \"OBJECT\".")
 
     handler = tool.get("handler")
+    if handler is None:
+        # Same calling convention (`fn(parameters=..., **ctx)`); several
+        # actions name it "run". Previously such tools were rejected.
+        handler = tool.get("run")
     if not callable(handler):
         return ActionRecord(name=name, file=filename,
                             error="TOOL['handler'] missing or not callable.")
@@ -152,6 +162,21 @@ def _validate(module, filename: str) -> ActionRecord:
                         handler=handler, file=filename, valid=True, error="",
                         behavior=_opt_upper(tool.get("behavior"), _BEHAVIORS),
                         scheduling=_opt_upper(tool.get("scheduling"), _SCHEDULING))
+
+
+def _normalize_schema_types(schema):
+    """Copy of `schema` with every "type" string upper-cased, recursively."""
+    if isinstance(schema, dict):
+        out = {}
+        for k, v in schema.items():
+            if k == "type" and isinstance(v, str):
+                out[k] = v.upper()
+            else:
+                out[k] = _normalize_schema_types(v)
+        return out
+    if isinstance(schema, list):
+        return [_normalize_schema_types(v) for v in schema]
+    return schema
 
 
 def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,

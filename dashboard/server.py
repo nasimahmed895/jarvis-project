@@ -709,7 +709,13 @@ class DashboardServer:
     @staticmethod
     def _ssl_enabled() -> bool:
         certs = BASE_DIR / "config" / "certs"
-        return (certs / "jarvis.key").exists() and (certs / "jarvis.crt").exists()
+        key = certs / "jarvis.key"
+        if key.exists():
+            try:                       # an older key may predate the 0600 rule
+                key.chmod(0o600)
+            except Exception:
+                pass
+        return key.exists() and (certs / "jarvis.crt").exists()
 
     def remote_enabled(self) -> bool:
         return self._remote_enabled
@@ -804,6 +810,17 @@ class DashboardServer:
             self._history = self._history[-300:]
         dead: set[WebSocket] = set()
         for ws in list(self._clients):
+            tok = self._ws_tokens.get(ws)
+            if tok is not None and tok not in self._tokens:
+                # Expired or revoked: a passive listener must stop receiving
+                # the transcript even if it never sends a message.
+                dead.add(ws)
+                self._ws_tokens.pop(ws, None)
+                try:
+                    await ws.close(code=4001)
+                except Exception:
+                    pass
+                continue
             try:
                 await ws.send_json(msg)
             except Exception:
@@ -834,6 +851,10 @@ class DashboardServer:
                     )
             # Body size cap (uploads have their own streamed limit).
             if request.method in ("POST", "PUT", "PATCH", "DELETE") and path != "/api/upload":
+                if (request.headers.get("content-length") is None
+                        and "chunked" in request.headers.get("transfer-encoding", "").lower()):
+                    # A chunked body has no length to check up front.
+                    return JSONResponse({"error": "Length required"}, status_code=411)
                 try:
                     clen = int(request.headers.get("content-length") or 0)
                 except ValueError:
@@ -1733,6 +1754,9 @@ class DashboardServer:
         async def phone_audio_ws(websocket: WebSocket, token: str = ""):
             tok = token.strip()
             if not tok or tok not in self._tokens or not _origin_ok(websocket):
+                # Accept, then close with 4001: a pre-accept close reaches the
+                # browser as 1006 and the client cannot tell it must re-login.
+                await websocket.accept()
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
@@ -1853,6 +1877,9 @@ class DashboardServer:
         async def ws_ep(websocket: WebSocket, token: str = ""):
             tok = token.strip()
             if not tok or tok not in self._tokens or not _origin_ok(websocket):
+                # Accept, then close with 4001: a pre-accept close reaches the
+                # browser as 1006 and the client cannot tell it must re-login.
+                await websocket.accept()
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
