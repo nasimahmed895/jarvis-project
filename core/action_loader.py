@@ -216,6 +216,15 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
                 except Exception:
                     sys.modules.pop(module_name, None)
                     raise
+                # Bind it on the package like a normal import would, so
+                # `actions.<name>` attribute access (and mock.patch paths)
+                # resolve to this same module object.
+                pkg = sys.modules.get("actions")
+                if pkg is not None and not hasattr(pkg, path.stem):
+                    try:
+                        setattr(pkg, path.stem, module)
+                    except Exception:
+                        pass
 
             if getattr(module, "TOOL", None) is None:
                 continue   # not an action file — a helper/capture-only module
