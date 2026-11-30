@@ -115,6 +115,14 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
         1: frozenset({"explain"}),
         3: frozenset({"run", "build", "screen_debug"}),
     },
+    # game_updater installs/updates software, can schedule a recurring OS
+    # task and can shut the machine down when done (shutdown_when_done).
+    # A missing action defaults to "update" inside the tool, so unknown -> LVL3.
+    "game_updater": {
+        1: frozenset({"list", "download_status", "schedule_status"}),
+        2: frozenset({"cancel_schedule"}),
+        3: frozenset({"install", "update", "schedule"}),
+    },
     "payment": {
         1: frozenset({"verify", "verify_recipient", "list", "history"}),
         2: frozenset({"prepare", "cancel"}),
@@ -123,7 +131,7 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
 }
 
 # Level for an unknown or missing action of a verb-dispatcher; LVL2 unless listed.
-_VERB_DEFAULT: dict[str, int] = {"payment": 3}
+_VERB_DEFAULT: dict[str, int] = {"payment": 3, "game_updater": 3}
 
 # Business categories declared by a caller (see classify_declared).
 _DECLARED_LVL3 = frozenset({

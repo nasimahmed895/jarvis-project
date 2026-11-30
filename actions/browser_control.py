@@ -2664,7 +2664,10 @@ def browser_control(
                 run=_do_start,
             )
         else:
-            result = _start_debug_browser(target, port)
+            # Phase 0 / C3: this quits the owner's running browser. With no
+            # HUD to ask, refuse (it used to run ungated headless).
+            result = (f"Not done: relaunching {target} in control mode needs an "
+                      f"on-screen confirmation and the interface is not available.")
         _log(player, result)
         return result
 

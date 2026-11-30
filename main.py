@@ -36,6 +36,7 @@ for _stream in ("stdout", "stderr"):
 
 import asyncio
 import os
+from types import SimpleNamespace
 from contextlib import AsyncExitStack, asynccontextmanager
 import re
 import threading
@@ -80,6 +81,7 @@ from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
 from core                      import startup_status
+from core                      import policy as central_policy
 from core.logging_setup         import get_logger, init_logging
 from core                      import audio_devices
 from core                      import tasks as agent_tasks
@@ -981,7 +983,7 @@ class JarvisLive:
                 else getattr(d, "name", "")) not in self._WORKER_FORBIDDEN
         ]
 
-    async def _agent_dispatch(self, tool: str, args: dict) -> str:
+    async def _agent_dispatch(self, tool: str, args: dict, _grant=None) -> str:
         """Run a tool on behalf of the agent worker.
 
         Priority: registered file-backed actions → plugins → a short-list of
@@ -992,6 +994,17 @@ class JarvisLive:
         orthogonally to the voice turn, and letting it steer the model from
         the outside is a footgun the planner should not reach for.
         """
+        # ── Central gate (Phase 0 / C3): same policy as the live path. An ASK
+        # returns the confirmation sentinel, which parks this step as
+        # awaiting_user; the approved re-run carries a one-time grant.
+        _ok, _gate_text = central_policy.authorize(
+            tool, dict(args or {}), kind=self._tool_kind(tool, worker=True),
+            source="worker", grant=_grant,
+            run_approved=self._approved_rerun(
+                lambda g, a: self._agent_dispatch(tool, a, _grant=g)),
+        )
+        if not _ok:
+            return _gate_text
         loop = asyncio.get_event_loop()
         # Blocking tools run via run_in_thread so the worker-step context
         # (unattended-step marker, approval->step linking) reaches the thread.
@@ -1455,9 +1468,80 @@ class JarvisLive:
         finally:
             self._in_tool_call = False
 
-    async def _execute_tool_inner(self, fc) -> types.FunctionResponse:
+    # ── Central authorization (Phase 0 / C3) ──────────────────────────────
+    _WORKER_INLINE = frozenset({"system_status", "recall_memory", "save_memory", "undo"})
+
+    def _native_tool_names(self) -> frozenset:
+        names = getattr(self, "_native_names_cache", None)
+        if names is None:
+            names = frozenset(
+                (d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))
+                for d in TOOL_DECLARATIONS)
+            self._native_names_cache = names
+        return names
+
+    def _tool_kind(self, name: str, *, worker: bool = False) -> str:
+        """Which registry owns `name`, in the SAME order each dispatcher
+        uses, so the policy classifies the handler that will actually run."""
+        if worker:
+            if name.startswith("mcp__") and self._mcp.has(name):
+                return central_policy.MCP
+            if self._action_registry.has(name):
+                return central_policy.ACTION
+            if self._plugin_registry.has(name):
+                return central_policy.PLUGIN
+            if name in self._WORKER_INLINE:
+                return central_policy.NATIVE
+            return central_policy.UNKNOWN
+        if name in self._native_tool_names() and not self._action_registry.has(name):
+            return central_policy.NATIVE
+        if self._action_registry.has(name):
+            return central_policy.ACTION
+        if name.startswith("mcp__") and self._mcp.has(name):
+            return central_policy.MCP
+        if self._plugin_registry.has(name):
+            return central_policy.PLUGIN
+        if name in self._native_tool_names():
+            return central_policy.NATIVE
+        return central_policy.UNKNOWN
+
+    def _approved_rerun(self, coro_factory):
+        """Build the callable core.confirm runs (off the Qt thread) after a
+        human accepts: it re-enters the dispatcher on the event loop with the
+        one-time grant and returns the tool's text result."""
+        loop = self._loop
+
+        def _run(grant, frozen_args):
+            fut = asyncio.run_coroutine_threadsafe(coro_factory(grant, frozen_args), loop)
+            out = fut.result(timeout=900)
+            # The live path returns a FunctionResponse; the owner (and the
+            # worker's outcome listener) need the tool's own result text.
+            resp = getattr(out, "response", None)
+            if isinstance(resp, dict):
+                return str(resp.get("result", "Done."))
+            return out
+        return _run
+
+    async def _execute_tool_inner(self, fc, _grant=None) -> types.FunctionResponse:
         name = fc.name
         args = dict(fc.args or {})
+
+        # ── Central gate: before ANY handler (inline, action, MCP, plugin) ──
+        _ok, _gate_text = central_policy.authorize(
+            name, args, kind=self._tool_kind(name),
+            source="worker" if confirm_gate.in_autonomous_step() else "live",
+            grant=_grant,
+            run_approved=self._approved_rerun(
+                lambda g, a: self._execute_tool_inner(
+                    SimpleNamespace(name=name, args=a, id=None), _grant=g)),
+        )
+        if not _ok:
+            try:
+                self.ui.write_log(f"SYS: {name} held by approval policy.")
+            except Exception:
+                pass
+            return types.FunctionResponse(id=fc.id, name=name,
+                                          response={"result": _gate_text})
 
         # Argument VALUES can carry message bodies, credentials or personal
         # data: the console gets the tool name and argument names only.
@@ -1480,7 +1564,7 @@ class JarvisLive:
             value    = args.get("value", "")
             if key and value:
                 update_memory({category: {key: {"value": value}}})
-                print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
+                print(f"[Memory] 💾 save_memory: {category}/{key} ({len(str(value))} chars)")
                 # Index for semantic recall. Off-thread so the Live loop
                 # never waits on the embedding API.
                 threading.Thread(

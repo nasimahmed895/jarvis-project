@@ -300,8 +300,11 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
         try:
             recorded = q.decide(p.approval_id, bool(accepted), approver)
         except Exception as e:
-            _log(f"ERR: approval queue decide failed — {e}")
-            q, recorded = None, True   # queue broke: behave as before
+            # Phase 0 / C3: fail CLOSED. The durable record is what binds the
+            # approval to its arguments and makes it single-use; without it
+            # an accept cannot be proven, so nothing runs.
+            _log(f"ERR: approval queue decide failed — {e}. Nothing was done.")
+            recorded = False
         if not recorded:
             _log(f"SYS: Confirmation no longer valid — {p.title}")
             _emit(p, "expired", approved=False, reason="approval expired")
@@ -323,8 +326,8 @@ def resolve(accepted: bool, approver: str = "hud") -> None:
         try:
             spent = q.consume(p.approval_id, p.args_hash)
         except Exception as e:
-            _log(f"ERR: approval queue consume failed — {e}")
-            spent = True
+            _log(f"ERR: approval queue consume failed — {e}. Nothing was done.")
+            spent = False
         if not spent:
             _log(f"SYS: Approval already used or expired — {p.title}")
             _emit(p, "expired", approved=False, reason="approval expired")

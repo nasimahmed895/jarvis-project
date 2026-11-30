@@ -84,8 +84,17 @@ def download(url: str, *, filename: str | None = None,
         raise ValueError(f"scheme {parsed.scheme!r} not allowed")
 
     dst_root = Path(dst_dir).expanduser() if dst_dir else _uploads_dir()
-    dst_root.mkdir(parents=True, exist_ok=True)
     name = _safe_filename(url, hint=filename)
+    # Phase 0 / C3: never write into JARVIS's own code/config/stores or a
+    # credential directory. actions/ and plugins/ are auto-loaded on the
+    # next start, so a download there would be code execution.
+    try:
+        from actions.file_controller import _is_protected_path
+        if _is_protected_path(dst_root.resolve()) or _is_protected_path((dst_root / name).resolve()):
+            raise ValueError(f"destination {dst_root} is protected")
+    except ImportError:
+        raise ValueError("destination check unavailable; refusing to download")
+    dst_root.mkdir(parents=True, exist_ok=True)
     target = _unique_path(dst_root, name)
     cap = int(max_mb) * 1024 * 1024
 

@@ -1,0 +1,296 @@
+"""
+core/policy.py - the central authorization point for tool execution (Phase 0 / C3).
+
+WHY
+    Before Phase 0 nothing checked approval centrally. Each action module gated
+    its own sensitive verbs, so anything a module forgot (file deletion, sleep,
+    logout, game installs, every MCP and plugin tool) ran with no gate at all,
+    and approval.classify()'s LVL3 table was advice nobody enforced.
+
+WHERE IT RUNS
+    Every tool call passes through `authorize()` at the two dispatch choke
+    points in main.py, before any handler runs:
+
+        JarvisLive._execute_tool_inner   (live voice / text / remote turns:
+                                          inline tools, actions, MCP, plugins)
+        JarvisLive._agent_dispatch       (agent worker / delegated goals)
+
+DECISIONS
+    ALLOW     LVL1, or LVL2 native action (recoverable; the module's own
+              LVL2 handling and core/undo apply)
+    DELEGATE  LVL3 whose module raises its own on-screen confirmation for the
+              exact action (listed in SELF_GATED and pinned by a test that
+              reads each module); the central gate does not prompt twice
+    ASK       LVL3 without a module gate, or any external tool (MCP / plugin)
+              the owner has not allow-listed: the call is parked behind the
+              HUD confirmation (core/confirm) bound to the exact arguments
+    DENY      unknown tool, or an external tool the owner has blocked
+
+    Unattended (worker) steps follow the same table; an ASK there parks the
+    step as awaiting_user. Headless (no HUD bound) ASK refuses: confirm.request
+    fails closed.
+
+GRANTS (parameter integrity)
+    An ASK approval does not re-enter the dispatcher with "approved=True" (a
+    flag anyone could pass). It re-enters with a one-time Grant bound to
+    (tool, sha256 of canonical args) that expires with the approval TTL.
+    `consume_grant()` re-hashes the arguments actually being executed; a
+    different tool, changed arguments, a reused or expired grant all fail.
+
+AUDIT
+    Every decision and grant use is appended to logs/approval_audit.jsonl:
+    tool, key, level, decision, source, attended, args hash - never argument
+    values (they can hold message bodies and credentials).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import secrets as _secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from core import approval as _approval
+from core import approval_queue as _aq
+
+ALLOW, DELEGATE, ASK, DENY = "allow", "delegate", "ask", "deny"
+
+# Kinds of tool, decided by the dispatcher from the registry that owns the name.
+NATIVE, ACTION, MCP, PLUGIN, UNKNOWN = "native", "action", "mcp", "plugin", "unknown"
+
+# LVL3 keys whose module raises its own core.confirm request for the exact
+# action (verified by tests/unit/test_central_policy.py, which reads each
+# module). Anything LVL3 not listed here is gated centrally.
+SELF_GATED = frozenset({
+    "shell", "python_exec", "send_message", "dev_agent",
+    "email_manager.send",
+    "code_helper.run", "code_helper.build", "code_helper.screen_debug",
+    "payment.confirm",
+    "finance.delete_expense", "finance.pay_bill",
+    "crm.delete_contact",
+    "computer_settings.restart", "computer_settings.shutdown",
+    "browser_control.start_debug",
+    "jobs.apply", "education.enroll",
+})
+
+_ROOT = Path(__file__).resolve().parent.parent
+_POLICY_PATH = _ROOT / "config" / "approval_policy.json"
+AUDIT_PATH = _ROOT / "logs" / "approval_audit.jsonl"
+
+_audit_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str
+    level: int
+    key: str
+    kind: str
+    reason: str
+    args_hash: str
+    attended: bool
+
+
+@dataclass
+class Grant:
+    """One-time permission to execute exactly (tool, args) once."""
+    tool: str
+    args_hash: str
+    expires_at: float
+    nonce: str = field(default_factory=lambda: _secrets.token_hex(16))
+    used: bool = False
+
+
+_grants: dict[str, Grant] = {}
+_grants_lock = threading.Lock()
+
+
+# ----------------------------------------------------------------- policy file
+def _owner_policy() -> dict:
+    """config/approval_policy.json (owner-edited; protected from the model by
+    file_controller's protected-path rules for config/):
+        {"allow_external": ["mcp__fs__read_file", "quiz"],
+         "deny": ["mcp__fs__write_file"]}"""
+    try:
+        data = json.loads(_POLICY_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _names(policy: dict, key: str) -> frozenset:
+    v = policy.get(key)
+    return frozenset(str(x) for x in v) if isinstance(v, list) else frozenset()
+
+
+# ------------------------------------------------------------------- evaluate
+def _attended() -> bool:
+    try:
+        from core import confirm as _confirm
+        return not _confirm.in_autonomous_step()
+    except Exception:
+        return False
+
+
+def evaluate(tool: str, args: Optional[dict], *, kind: str,
+             attended: Optional[bool] = None) -> Decision:
+    """Pure policy decision for one call. Never runs anything."""
+    tool = str(tool or "")
+    args = dict(args or {})
+    ah = _aq.hash_args({"tool": tool, "args": args})
+    att = _attended() if attended is None else bool(attended)
+    pol = _owner_policy()
+    cls = _approval.classify(tool, args)
+
+    def d(action, reason):
+        return Decision(action, cls.level, cls.key, kind, reason, ah, att)
+
+    if not tool or kind == UNKNOWN:
+        return d(DENY, "unknown tool: not in any registry (deny by default)")
+    if tool in _names(pol, "deny"):
+        return d(DENY, "blocked by owner policy")
+    if kind in (MCP, PLUGIN):
+        if tool in _names(pol, "allow_external") and cls.level < 3:
+            return d(ALLOW, "external tool allow-listed by owner")
+        return d(ASK, f"unclassified external {kind} tool: owner approval required")
+    if cls.level >= 3:
+        if cls.key in SELF_GATED or tool in SELF_GATED:
+            return d(DELEGATE, "LVL3 with its own on-screen confirmation")
+        return d(ASK, "LVL3 irreversible action")
+    return d(ALLOW, cls.reason)
+
+
+# --------------------------------------------------------------------- grants
+def issue_grant(tool: str, args: Optional[dict], ttl: float) -> Grant:
+    g = Grant(tool=str(tool), args_hash=_aq.hash_args({"tool": str(tool), "args": dict(args or {})}),
+              expires_at=time.monotonic() + float(ttl))
+    with _grants_lock:
+        now = time.monotonic()
+        for k in [k for k, v in _grants.items() if v.used or v.expires_at <= now]:
+            _grants.pop(k, None)
+        _grants[g.nonce] = g
+    return g
+
+
+def consume_grant(grant: Any, tool: str, args: Optional[dict]) -> tuple:
+    """(ok, reason). Single use; bound to the tool and the exact arguments."""
+    if not isinstance(grant, Grant):
+        return False, "no grant"
+    with _grants_lock:
+        live = _grants.get(grant.nonce)
+        if live is not grant:
+            return False, "grant unknown or revoked"
+        if grant.used:
+            return False, "grant already used"
+        if grant.expires_at <= time.monotonic():
+            _grants.pop(grant.nonce, None)
+            return False, "grant expired"
+        if grant.tool != str(tool):
+            return False, "grant is for a different tool"
+        if grant.args_hash != _aq.hash_args({"tool": str(tool), "args": dict(args or {})}):
+            return False, "arguments changed after approval"
+        grant.used = True
+        _grants.pop(grant.nonce, None)
+    return True, "ok"
+
+
+def revoke_grant(grant: Any) -> bool:
+    if not isinstance(grant, Grant):
+        return False
+    with _grants_lock:
+        return _grants.pop(grant.nonce, None) is not None
+
+
+# ---------------------------------------------------------------------- audit
+def audit(event: str, decision: Optional[Decision] = None, **fields: Any) -> None:
+    rec = {"ts": round(time.time(), 3), "event": str(event)}
+    if decision is not None:
+        rec.update({"tool": decision.key.split(".")[0], "key": decision.key,
+                    "level": decision.level, "decision": decision.action,
+                    "kind": decision.kind, "attended": decision.attended,
+                    "args_hash": decision.args_hash[:16], "reason": decision.reason})
+    for k, v in fields.items():
+        if k in ("args", "value", "text"):
+            continue                      # never argument values
+        rec[k] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:200]
+    try:
+        with _audit_lock:
+            AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with open(AUDIT_PATH, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass                              # auditing must never break dispatch
+
+
+# ------------------------------------------------------------- enforcement API
+def refusal_text(decision: Decision) -> str:
+    return (f"Not done: '{decision.key}' is not permitted ({decision.reason}). "
+            f"Tell the user plainly; do not retry it another way.")
+
+
+def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
+              grant: Any = None, run_approved=None, title: str = "",
+              detail: str = "") -> tuple:
+    """Central gate. Returns (proceed: bool, text: Optional[str]).
+
+    proceed=True  -> the caller executes the tool now (text is None)
+    proceed=False -> the caller returns `text` to the model / worker and does
+                     NOT execute: a refusal, or the pending-confirmation
+                     sentinel (the HUD banner is up; `run_approved(grant)` will
+                     execute the exact call if - and only if - a human accepts).
+    """
+    args = copy.deepcopy(dict(args or {}))
+    if grant is not None:
+        ok, why = consume_grant(grant, tool, args)
+        dec = evaluate(tool, args, kind=kind)
+        audit("grant_use", dec, source=source, ok=ok, why=why)
+        if ok:
+            return True, None
+        return False, (f"Not done: the approval for '{tool}' is no longer valid ({why}). "
+                       f"A fresh confirmation is required.")
+
+    dec = evaluate(tool, args, kind=kind)
+    audit("decision", dec, source=source)
+    if dec.action in (ALLOW, DELEGATE):
+        return True, None
+    if dec.action == DENY:
+        return False, refusal_text(dec)
+
+    # ASK: park behind the HUD, bound to these exact arguments.
+    from core import confirm as _confirm
+    if run_approved is None:
+        return False, refusal_text(Decision(DENY, dec.level, dec.key, dec.kind,
+                                            "no approval path for this caller",
+                                            dec.args_hash, dec.attended))
+    g = issue_grant(tool, args, ttl=_confirm.TIMEOUT_SECONDS + 5)
+    frozen = copy.deepcopy(args)
+
+    def _run() -> str:
+        audit("approved_run", dec, source=source)
+        return run_approved(g, copy.deepcopy(frozen))
+
+    text = _confirm.request(
+        key=f"policy-{dec.key}",
+        title=title or f"Allow {dec.key}?",
+        detail=detail or _describe(tool, frozen, dec),
+        run=_run, category=f"lvl{dec.level}", tool=tool,
+        args={"tool": tool, "args": frozen},
+    )
+    if not str(text).startswith(_confirm.PENDING_SENTINEL):
+        revoke_grant(g)                   # nothing was raised: the grant must die
+        audit("ask_refused", dec, source=source)
+    return False, text
+
+
+def _describe(tool: str, args: dict, dec: Decision) -> str:
+    """HUD detail line: the exact arguments the owner is approving, clipped."""
+    try:
+        shown = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+    except Exception:
+        shown = str(args)
+    if len(shown) > 220:
+        shown = shown[:217] + "..."
+    return f"{dec.reason}. {tool} {shown}"
