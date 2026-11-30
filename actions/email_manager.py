@@ -94,6 +94,8 @@ def email_manager(
                 return _ap.mail_compose(to=to, subject=subject, body=body,
                                          cc=cc, send=True)
 
+            # OWNER POLICY DECISION: trust mode bypasses this gate (semantics
+            # unchanged). Otherwise FAIL CLOSED when no HUD is bound.
             if _trust():
                 return _do_send()
             try:
@@ -101,7 +103,8 @@ def email_manager(
             except Exception:
                 _confirm = None  # type: ignore
             if _confirm is None or not _confirm.is_bound():
-                return _do_send()
+                return ("email send refused: no confirmation interface is "
+                        "available, so the email was not sent.")
             return _confirm.request(
                 key=f"mail-send-{to}-{subject[:20]}",
                 title="Send email",

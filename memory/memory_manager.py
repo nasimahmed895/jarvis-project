@@ -640,8 +640,21 @@ def forget(key: str, category: str = "notes") -> str:
         del cat[key]
         memory[category] = cat
         save_memory(memory)
+        _forget_vector(category, key)
         return f"Forgotten: {category}/{key}"
     return f"Not found: {category}/{key}"
+
+
+def _forget_vector(category: str, key: str) -> None:
+    """Cascade a forget to the semantic index (main.py indexes saved facts as
+    source="memory", source_id="<category>/<key>"). Never raises: a failed
+    vector delete must not break forget()."""
+    try:
+        from core import vectors as _vectors
+        _vectors.delete("memory", f"{category}/{key}")
+    except Exception as e:
+        print(f"[Memory] vector delete failed for {category}/{key}: "
+              f"{type(e).__name__}: {e}")
 
 
 forget_memory = forget

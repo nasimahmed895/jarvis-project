@@ -295,6 +295,29 @@ def send_message(
     if player:
         player.write_log(f"[msg] {platform} → {receiver}")
 
+    # External communication: ALWAYS needs an on-screen user confirmation and
+    # FAILS CLOSED when no HUD is bound. Deliberately not bypassed by trust mode.
+    try:
+        from core import confirm as _confirm
+    except Exception:
+        _confirm = None  # type: ignore
+    if _confirm is None or not _confirm.is_bound():
+        return ("send_message refused: no confirmation interface is "
+                "available, so the message was not sent.")
+
+    def _do_send() -> str:
+        return _send_now(platform, receiver, message_text, player)
+
+    return _confirm.request(
+        key=f"send-message-{platform}-{receiver}"[:60],
+        title=f"Send {platform} message to {receiver}",
+        detail=f"To: {receiver} ({platform})\n\n{message_text[:300]}"
+               + ("…" if len(message_text) > 300 else ""),
+        run=_do_send,
+    )
+
+
+def _send_now(platform: str, receiver: str, message_text: str, player=None) -> str:
     try:
         handler = _resolve_platform(platform)
         result  = handler(receiver, message_text)

@@ -341,7 +341,7 @@ def fact_check(claim: str, *, max_sources: int = 4) -> Claim:
         url = s.get("url") or ""
         m = _re.match(r"https?://([^/]+)", url)
         if m:
-            domains.add(m.group(1).lower().lstrip("www."))
+            domains.add(m.group(1).lower().removeprefix("www."))
     diversity = len(domains)
     tag = ("verified" if diversity >= 2
            else ("estimated" if diversity == 1 else "unknown"))

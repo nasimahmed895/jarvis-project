@@ -94,7 +94,14 @@ def shell(
         from core import confirm as _confirm
     except Exception:
         _confirm = None  # type: ignore
-    if not _trust() and _confirm is not None and _confirm.is_bound():
+    # OWNER POLICY DECISION: jarvis_trust_me bypasses this gate entirely, and
+    # remote dashboard commands can reach this tool. Semantics deliberately
+    # unchanged here. Without trust the gate FAILS CLOSED: no bound HUD means
+    # no way to ask the user, so nothing runs.
+    if not _trust():
+        if _confirm is None or not _confirm.is_bound():
+            return ("shell refused: no confirmation interface is available, "
+                    "so the command was not run.")
         def _run_confirmed() -> str:
             return _run_cmd(argv, cmd_str, cwd_p, timeout)
         return _confirm.request(

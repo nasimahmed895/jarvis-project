@@ -199,3 +199,42 @@ def search(query: str, top_k: int = 5,
 def count() -> int:
     with _LOCK:
         return int(_DB.execute("SELECT COUNT(*) FROM vectors").fetchone()[0])
+
+
+def delete(source: str, source_id: str) -> int:
+    """Remove every row indexed under (source, source_id). Returns the number
+    of rows deleted. A forgotten fact must not stay retrievable by semantic
+    search, so memory_manager.forget() cascades here."""
+    assert _DB is not None, "vectors.connect() not called"
+    with _LOCK:
+        cur = _DB.execute(
+            "DELETE FROM vectors WHERE source = ? AND source_id = ?",
+            (source, source_id),
+        )
+        _DB.commit()
+        return int(cur.rowcount or 0)
+
+
+def delete_by_text(source: str, text: str) -> int:
+    """Remove rows of `source` whose stored text equals `text` exactly. For
+    legacy rows that were indexed without a source_id."""
+    assert _DB is not None, "vectors.connect() not called"
+    with _LOCK:
+        cur = _DB.execute(
+            "DELETE FROM vectors WHERE source = ? AND text = ?",
+            (source, text),
+        )
+        _DB.commit()
+        return int(cur.rowcount or 0)
+
+
+def purge(source: str | None = None) -> int:
+    """Full wipe: every row, or only those of `source`. Returns rows deleted."""
+    assert _DB is not None, "vectors.connect() not called"
+    with _LOCK:
+        if source is None:
+            cur = _DB.execute("DELETE FROM vectors")
+        else:
+            cur = _DB.execute("DELETE FROM vectors WHERE source = ?", (source,))
+        _DB.commit()
+        return int(cur.rowcount or 0)

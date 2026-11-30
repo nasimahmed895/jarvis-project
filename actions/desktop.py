@@ -89,6 +89,24 @@ def _execute_generated_code(code: str, player=None) -> str:
         lines = code.split("\n")
         code  = "\n".join(lines[1:-1]).strip()
 
+    # LLM-generated code must never run unreviewed. FAIL CLOSED: with no HUD
+    # bound there is nobody to ask, so nothing executes. Not bypassed by trust.
+    try:
+        from core import confirm as _confirm
+    except Exception:
+        _confirm = None  # type: ignore
+    if _confirm is None or not _confirm.is_bound():
+        return ("Desktop action refused: no confirmation interface is "
+                "available, so the generated code was not run.")
+    return _confirm.request(
+        key=f"desktop-exec-{hash(code) & 0xffff}",
+        title="Run generated desktop automation",
+        detail=code[:400] + ("…" if len(code) > 400 else ""),
+        run=lambda: _exec_generated(code),
+    )
+
+
+def _exec_generated(code: str) -> str:
     sandbox      = _build_sandbox()
     output_lines = []
     sandbox["__builtins__"]["print"] = lambda *a: output_lines.append(" ".join(str(x) for x in a))

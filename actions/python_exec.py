@@ -73,7 +73,12 @@ def python_exec(
         from core import confirm as _confirm
     except Exception:
         _confirm = None  # type: ignore
-    if not _trust() and _confirm is not None and _confirm.is_bound():
+    # OWNER POLICY DECISION: jarvis_trust_me bypasses this gate (semantics
+    # unchanged). Without trust the gate FAILS CLOSED when no HUD is bound.
+    if not _trust():
+        if _confirm is None or not _confirm.is_bound():
+            return ("python_exec refused: no confirmation interface is "
+                    "available, so the code was not run.")
         def _run_confirmed() -> str:
             return _run(code, timeout)
         preview = code if len(code) < 240 else code[:240] + "…"

@@ -2290,7 +2290,8 @@ def _gate_sensitive(action: str, parameters: dict,
     if _trust_me() or _is_scoped_trusted():
         return run()
     if _confirm is None or not _confirm.is_bound():
-        return run()
+        return (f"Browser {action} refused: no confirmation interface is "
+                f"available, so it was not done.")
     detail = ""
     if action == "fill_form":
         fields = parameters.get("fields", {}) or {}
