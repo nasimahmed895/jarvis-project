@@ -37,6 +37,12 @@ for _stream in ("stdout", "stderr"):
 import asyncio
 import os
 from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+
+# Live tool calls run on their OWN bounded pool (review M2): a tool that hangs
+# past its timeout keeps a thread, but can no longer starve asyncio's default
+# executor that the rest of the app relies on.
+_TOOL_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="tool")
 from contextlib import AsyncExitStack, asynccontextmanager
 import re
 import threading
@@ -1905,7 +1911,7 @@ class JarvisLive:
                 _ctx = {"player": self.ui, "speak": self.speak,
                         "response": None, "session_memory": None}
                 r = await self._bounded(name, loop.run_in_executor(
-                    None, lambda: self._action_registry.run(name, args, _ctx)))
+                    _TOOL_POOL, lambda: self._action_registry.run(name, args, _ctx)))
                 result = r or "Done."
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
@@ -1918,14 +1924,14 @@ class JarvisLive:
 
             elif name.startswith("mcp__") and self._mcp.has(name):
                 r = await self._bounded(name, loop.run_in_executor(
-                    None,
+                    _TOOL_POOL,
                     lambda: self._mcp.call(name, args),
                 ))
                 result = r or "Done."
             else:
                 if self._plugin_registry.has(name):
                     r = await self._bounded(name, loop.run_in_executor(
-                        None,
+                        _TOOL_POOL,
                         lambda: self._plugin_registry.run(name, args, player=self.ui, session_memory=None)
                     ))
                     result = r or "Done."

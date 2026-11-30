@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 _REG = action_loader.discover_actions(ROOT / "actions", logger=lambda m: None)
 ACTIONS = sorted(_REG.names())
 _GEMINI_TYPES = {"OBJECT", "STRING", "NUMBER", "INTEGER", "BOOLEAN", "ARRAY"}
-_SUCCESS_WORDS = ("done", "success", "completed", "sent", "saved", "created", "deleted")
+_SUCCESS_WORDS = ("done", "success", "completed", "sent", "saved", "created", "deleted",
+                  "message sent", "stored", "opened", "installed")
 
 
 def _native():
@@ -101,12 +102,26 @@ def no_side_effects(monkeypatch):
     def _blocked(*a, **k):
         raise RuntimeError("side effects are blocked in contract tests")
     monkeypatch.setattr(socket.socket, "connect", _blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", _blocked)
+    monkeypatch.setattr(os, "posix_spawn", _blocked, raising=False)
+    try:
+        import pyperclip
+        monkeypatch.setattr(pyperclip, "copy", _blocked)
+    except Exception:
+        pass
+    try:
+        import send2trash
+        monkeypatch.setattr(send2trash, "send2trash", _blocked)
+    except Exception:
+        pass
     monkeypatch.setattr(subprocess, "Popen", _blocked)
     monkeypatch.setattr(subprocess, "run", _blocked)
     monkeypatch.setattr(os, "system", _blocked)
     try:
         import pyautogui
-        for fn in ("click", "press", "hotkey", "write", "typewrite", "moveTo", "scroll"):
+        for fn in ("click", "press", "hotkey", "write", "typewrite", "moveTo", "scroll",
+                   "keyDown", "keyUp", "mouseDown", "mouseUp", "dragTo", "doubleClick",
+                   "rightClick"):
             monkeypatch.setattr(pyautogui, fn, _blocked, raising=False)
     except Exception:
         pass

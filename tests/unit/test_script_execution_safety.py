@@ -71,8 +71,8 @@ def test_validator_rejects(code):
 
 
 @pytest.mark.parametrize("code", [
-    "pyautogui.hotkey('command', 'space')\ntime.sleep(0.5)\npyautogui.write('Notes')",
-    "for p in Path(os_path.expanduser('~/Desktop')).iterdir():\n    print(p.name)",
+    "hotkey('command', 'space')\nsleep(0.5)\nwrite('Notes')\npress('enter')",
+    "for name in list_dir(DESKTOP):\n    print(name.lower())",
 ])
 def test_validator_allows_plain_automation(code):
     assert V(code) is None

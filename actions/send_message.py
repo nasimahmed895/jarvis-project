@@ -281,10 +281,14 @@ def _send_imessage(receiver: str, message: str) -> str:
         "end tell",
         "end run",
     ]
+    if receiver.startswith("-"):
+        return f"The message was NOT sent: invalid recipient {receiver!r}."
     argv = ["osascript"]
     for line in script:
         argv += ["-e", line]
-    argv += [receiver, message]
+    # "--" ends osascript's option parsing: without it a receiver of "-e"
+    # turned the MESSAGE into another script line (review H1).
+    argv += ["--", receiver, message]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
     except Exception as e:
@@ -352,12 +356,16 @@ def send_message(
     def _do_send() -> str:
         return _send_now(platform, receiver, message_text, player)
 
+    if len(message_text) > 1000:
+        return _refused("send_message refused: the message is longer than the approval "
+                        "screen can show in full (1000 characters); shorten it.")
     return _confirm.request(
         key=f"send-message-{platform}-{receiver}"[:60],
         title=f"Send {platform} message to {receiver}",
-        detail=f"To: {receiver} ({platform})\n\n{message_text[:300]}"
-               + ("…" if len(message_text) > 300 else ""),
+        detail=f"To: {receiver} ({platform})\n\n{message_text}",     # the FULL text
         run=_do_send,
+        tool="send_message",
+        args={"platform": platform, "receiver": receiver, "message_text": message_text},
     )
 
 
@@ -370,6 +378,9 @@ def _send_now(platform: str, receiver: str, message_text: str, player=None) -> s
 
     # "NOT sent" contains "sent". The old test read that as a success and put a
     # tick next to a message that never went.
+    if "not sent" in result.lower() or "could not be verified" in result.lower():
+        from core.tool_result import failed
+        result = failed(result)       # typed: never a done step without a check
     lowered = result.lower()
     ok = (("sent" in lowered or "accepted by messages" in lowered)
           and "not sent" not in lowered and "could not be verified" not in lowered)

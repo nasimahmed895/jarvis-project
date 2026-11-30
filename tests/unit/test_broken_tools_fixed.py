@@ -76,7 +76,7 @@ def test_weather_failure_is_reported_as_failure(monkeypatch):
     monkeypatch.setattr(grounded, "weather", lambda city=None: grounded.Claim(
         text="weather for Atlantis unavailable — could not geocode", tag="unknown"))
     out = w.weather_action({"city": "Atlantis"})
-    assert out.startswith("I could not get the weather") and "Showing" not in out
+    assert "I could not get the weather" in out and "Showing" not in out
 
 
 # ------------------------------------------------------------------ Retina

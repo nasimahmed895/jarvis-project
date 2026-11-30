@@ -2518,17 +2518,29 @@ class ConfirmBanner(_HudOverlay):
         lay.addWidget(hdr)
 
         ttl = QLabel(title)
+        # PLAIN TEXT ONLY (Phase 2 review C2): QLabel auto-detects HTML, so
+        # "<!-- ... -->" in model-controlled text hid lines from the owner.
+        ttl.setTextFormat(Qt.TextFormat.PlainText)
         ttl.setWordWrap(True)
         ttl.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
         ttl.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
         lay.addWidget(ttl)
 
         if detail:
-            dtl = QLabel(detail)
-            dtl.setWordWrap(True)
+            # Read-only plain-text view: wraps anywhere (long tokens are not
+            # clipped), scrolls when long, and never interprets markup.
+            from PyQt6.QtWidgets import QPlainTextEdit
+            from PyQt6.QtGui import QTextOption
+            dtl = QPlainTextEdit()
+            dtl.setReadOnly(True)
+            dtl.setPlainText(detail)
+            dtl.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
             dtl.setFont(QFont("Courier New", 8))
-            dtl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+            dtl.setMaximumHeight(240)
+            dtl.setStyleSheet(f"color: {C.TEXT_MED}; background: rgba(0,0,0,60); "
+                              f"border: 1px solid {C.BORDER};")
             lay.addWidget(dtl)
+            self._detail_view = dtl
 
         row = QHBoxLayout(); row.setSpacing(8)
 
