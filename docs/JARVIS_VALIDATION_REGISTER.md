@@ -1,0 +1,63 @@
+# JARVIS Validation Register
+
+The single record of what is **Implemented**, **Automated-tested**, **Integration-tested** and **Real-world-verified**. It is updated at every phase checkpoint. Real-world verification happens only in the final stage (see `JARVIS_MASTER_ROADMAP_P1_P5.md`).
+
+Values: ✅ yes, with evidence · ◐ partial (see note) · ✗ no · — not applicable
+Last update: 2026-11-30, end of Phase 0 (`dev/phase-0` @ `8d9d8ce`). Suite: 1562 passed / 13 skipped / 0 failed.
+
+Definitions:
+- **Integration-tested** means real modules and real sqlite stores, with only the LLM, OS input and external services faked.
+- **Real-world** means observed on the owner's Mac with a real key, hardware and a human. The offscreen fake-key runs from Phase 0 are listed separately as *smoke* and do **not** count as real-world.
+
+## Feature ledger
+
+| Feature | Implemented | Automated | Integration | Offscreen smoke | Real-world | Evidence / note |
+|---|---|---|---|---|---|---|
+| App startup → UI → setup gate | ✅ | ◐ | — | ✅ R1 | ✗ | `docs/JARVIS_END_TO_END_TEST_MATRIX.md` C1-01 |
+| Backend init + subsystem status (C5) | ✅ | ✅ | — | ✅ R2–R4 | ✗ | `test_startup_reliability.py`; log `startup …` |
+| API key loading / missing / invalid key (C5) | ✅ | ✅ | — | ✅ invalid key R2–R4 | ✗ | missing-key path is not observed live |
+| Push-to-talk lifecycle (C5) | ✅ | ✅ | — | ✗ | ✗ | `test_push_to_talk_lifecycle.py` |
+| Graceful shutdown (C5) | ✅ | ✅ | — | ✗ | ✗ | SIGTERM in smoke skips `aboutToQuit` |
+| Action loading (61 tools) | ✅ | ✅ | — | ✅ R4 | ✗ | `test_action_loader_compat.py` |
+| Goal runner single-flight reconcile (C6) | ✅ | ✅ | ◐ | — | ✗ | `test_goal_runner_lifecycle.py`; the goal e2e suite predates C6 |
+| Goal delegation → verified outcome | ✅ | ✅ | ✅ | — | ✗ | `tests/e2e/test_goal_*` (cycle 2) |
+| Dashboard: loopback/TLS/auth/expiry/revoke (C2) | ✅ | ✅ | ✅ (TestClient on the real app) | ✅ R2–R4 (bind, 401, 411) | ✗ | `test_dashboard_security.py`; remote/phone not tested |
+| Central approval gate (C3) | ✅ | ✅ | ✅ | ◐ guard installed | ✗ | `test_central_policy.py` runs the real `main.py` dispatchers |
+| HUD click-spoof protection (C4) | ✅ | ✅ | ✅ (real banner, QTest) | ◐ | ✗ | provenance PID only seen on a *created* CGEvent |
+| Durable approval queue / awaiting_user steps | ✅ | ✅ | ✅ | — | ✗ | cycle 2 tests |
+| Finance/CRM/payment gating | ✅ | ✅ | ✅ | — | ✗ | `tests/e2e/test_goal_real_actions.py` |
+| Provider router / judge independence | ✅ | ✅ | ✅ (fakes) | — | ◐ | Gemini-only live calls in cycle 2; two-provider judge **not** live |
+| Voice conversation (Gemini Live audio) | ✅ (pre-existing) | ✗ | ✗ | ✗ | ✗ | needs the real key and a human |
+| Memory save / recall | ✅ (pre-existing) | ◐ | ✗ | ✗ | ✗ | |
+| Agent worker tasks | ✅ | ✅ | ✅ | — | ✗ | |
+| Browser automation | ✅ (pre-existing) | ◐ | ◐ | ✗ | ✗ | gating tested; real browser not tested |
+| Desktop / computer control | ✅ (pre-existing) | ◐ | ✗ | ✗ | ✗ | Phase 2 P2.3/P2.4 |
+| Business Manager, roles, connectors, Android, offline voice | ✗ | ✗ | ✗ | ✗ | ✗ | Phases 4–5 |
+
+## Pending real-Mac validation (final stage)
+
+Each item lists the procedure source. Nothing here is complete.
+
+### From Phase 0 (`docs/JARVIS_END_TO_END_TEST_MATRIX.md`)
+| ID | Check | Needs |
+|---|---|---|
+| V0-01 | Voice round trip with the real key (C1-10) | key, mic, speaker, owner |
+| V0-02 | Typed text interaction (C1-11) | key |
+| V0-03 | Push-to-talk restored after a restart on macOS (C1-12) | owner at the keyboard |
+| V0-04 | Live tool execution (C1-13) | key |
+| V0-05 | HUD approval: CANCEL keeps the file, CONFIRM after 0.6 s deletes it, audit lines (C1-14) | key, owner |
+| V0-06 | The model asked to click CONFIRM is refused and the banner stays (C1-15) | key, owner, Accessibility permission |
+| V0-07 | Memory save and recall (C1-16) | key |
+| V0-08 | Agent task end to end (C1-17) | key |
+| V0-09 | Goal + forced reconnect: one reconcile, one notification (C1-18) | key |
+| V0-10 | Window close → `shutdown:` log lines (C1-19) | GUI |
+| V0-11 | PortAudio "Audio Hardware Not Running" does not happen in a real session | hardware |
+| V0-12 | Missing-key message observed live (C1-05) | none (owner launch without a key) |
+| V0-13 | Dashboard remote mode from the phone over TLS (opt-in) | phone, network |
+| V0-14 | Second-provider independent judge (`tests/live`) | paid key |
+
+### Added by later phases
+(appended at each phase checkpoint)
+
+## Change log
+- 2026-11-30: created at the end of Phase 0; Phase 0 frozen on `dev/phase-0`.

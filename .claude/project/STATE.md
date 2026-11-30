@@ -1,10 +1,12 @@
 # State
 
-phase: Phase 0 PROVE & SECURE on branch dev/phase-0 — code-level VERIFIED, live owner checks PENDING (phase NOT complete)
+strategy: BUILD ALL PHASES (P0-P5) → AUTOMATED TESTING → INTEGRATION REVIEW → FINAL REAL-WORLD TESTING → FIX → VERIFY → RELEASE (owner, 2026-11-30)
+phase: Phase 0 frozen on dev/phase-0 @ 8d9d8ce (code-level VERIFIED; real-Mac checks PENDING → final stage). Phase 1 planning on dev/phase-1
 last_completed_task: C6, C2, C5, C3, C4 implemented + independent security/code review fixes (0a03b94); C1 real-app smoke (offscreen, fake key) R1-R4
 suite: 1562 passed, 13 skipped, 0 failed (baseline 1355/13/0)
-next_task: owner runs the 10-min live procedure in docs/JARVIS_END_TO_END_TEST_MATRIX.md (voice, HUD approve/cancel, AI-click refusal, PTT restore, shutdown); then merge dev/phase-0
-blocking: owner key + human at the Mac for live checks
+next_task: Phase 1 P1.1 (typed refusal) per docs/JARVIS_MASTER_ROADMAP_P1_P5.md; real-Mac checks tracked in docs/JARVIS_VALIDATION_REGISTER.md (deferred to final stage)
+merge_push: NONE without owner permission
+blocking: none for development; owner decisions listed in roadmap (defaults in use)
 last_checkpoint: 2026-11-30
 
 ## Resume
