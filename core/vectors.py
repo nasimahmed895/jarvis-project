@@ -76,12 +76,31 @@ def _init_schema() -> None:
     _DB.commit()
 
 
+# Provider-neutral seam (Phase 3 / P3.7): set_embedder(fn) swaps the
+# embedding source (another provider, a local model, a fake in tests). fn
+# takes text and returns a list of floats or None. Default: Gemini.
+_embedder = None
+
+
+def set_embedder(fn) -> None:
+    global _embedder
+    _embedder = fn
+
+
 def _embed(text: str) -> list[float] | None:
-    """Call the Gemini embedding API. Returns None on any failure so the
-    caller can keep going with text-only storage."""
+    """Embed via the configured embedder (default: the Gemini embedding API).
+    Returns None on any failure so the caller can keep going with text-only
+    storage."""
     text = (text or "").strip()
     if not text:
         return None
+    if _embedder is not None:
+        try:
+            v = _embedder(text)
+            return [float(x) for x in v] if v else None
+        except Exception as e:
+            print(f"[Vectors] embed failed: {type(e).__name__}")
+            return None
     try:
         from google import genai
         from core.gemini import api_key as _api_key
@@ -194,6 +213,41 @@ def search(query: str, top_k: int = 5,
     for score, d, kind in scored[:top_k]:
         out.append({**d, "score": round(float(score), 4), "kind": kind})
     return out
+
+
+def has(source: str, source_id: str) -> bool:
+    assert _DB is not None, "vectors.connect() not called"
+    with _LOCK:
+        return _DB.execute("SELECT 1 FROM vectors WHERE source=? AND source_id=? LIMIT 1",
+                           (source, source_id)).fetchone() is not None
+
+
+def backfill_from_memory(memory: dict, *, limit: int = 50) -> dict:
+    """Index long-term memory entries that have no vector row yet (they were
+    saved before semantic indexing existed, so semantic recall missed them).
+    At most `limit` embeddings per call - the caller runs it periodically.
+    Returns {"indexed": n, "remaining": m}; never raises."""
+    if _DB is None:
+        return {"indexed": 0, "remaining": 0}
+    todo = []
+    for cat, entries in (memory or {}).items():
+        if not isinstance(entries, dict):
+            continue
+        for key, val in entries.items():
+            v = val.get("value") if isinstance(val, dict) else val
+            if not isinstance(v, (str, int, float)) or not str(v).strip():
+                continue
+            sid = f"{cat}/{key}"
+            if not has("memory", sid):
+                todo.append((sid, f"{cat}/{key}: {v}"))
+    done = 0
+    for sid, text in todo[:max(0, int(limit))]:
+        try:
+            add("memory", text, source_id=sid)
+            done += 1
+        except Exception:
+            break
+    return {"indexed": done, "remaining": max(0, len(todo) - done)}
 
 
 def count() -> int:

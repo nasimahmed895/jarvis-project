@@ -3176,6 +3176,11 @@ class JarvisLive(DispatchMixin):
                                 # 20 h cooldown), so a Mac left running still reflects.
                                 _sched.add_maintenance(
                                     lambda: agent_reflection.run_if_due(log=lambda m: None), 3600)
+                                # P3.7: index older long-term memories for semantic
+                                # recall, 50 per pass every 6 h (bounded API use).
+                                _sched.add_maintenance(
+                                    lambda: agent_vectors.backfill_from_memory(load_memory(), limit=50),
+                                    6 * 3600)
                                 _sched._jarvis_maint = True
                             _sched.start_background()
                             startup_status.record("scheduler", startup_status.OK)
