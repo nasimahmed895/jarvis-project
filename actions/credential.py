@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from core import approval as _approval
+from core.refusal import refused as _refused
 from core import secrets as _secrets
 
 try:
@@ -129,6 +130,19 @@ def _list_hosts() -> list[str]:
 
 # ── Tool surface ───────────────────────────────────────────────────────
 
+def _url_on_host(url: str, host: str) -> bool:
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url if "://" in url else f"https://{url}")
+    except Exception:
+        return False
+    h = (u.hostname or "").lower().rstrip(".")
+    want = host.lower().strip().rstrip(".")
+    if want.startswith("http"):
+        want = (urlsplit(want).hostname or "").lower()
+    return u.scheme == "https" and (h == want or h.endswith("." + want))
+
+
 def credential(parameters: dict | None = None,
                response=None, player=None, speak=None,
                session_memory=None) -> str:
@@ -174,6 +188,11 @@ def credential(parameters: dict | None = None,
         url = (params.get("url") or "").strip()
         if not host:
             return "Provide host to log in to."
+        if url and not _url_on_host(url, host):
+            # P2 audit: a model-chosen URL on ANOTHER host would receive this
+            # host's password (credential exfiltration). Never.
+            return _refused(f"login refused: {url!r} is not on {host}; a stored password "
+                            f"is only ever entered on its own site.")
         cred = _get(host)
         if not cred:
             return (f"No credential stored for {host}. Ask the user for "

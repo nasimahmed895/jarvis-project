@@ -75,6 +75,7 @@ SELF_GATED = frozenset({
     "computer_settings.restart", "computer_settings.shutdown",
     "browser_control.start_debug",
     "jobs.apply", "education.enroll",
+    "credential.login",                  # approval.gate -> confirm at LVL3 (fails closed)
 })
 
 _ROOT = Path(__file__).resolve().parent.parent

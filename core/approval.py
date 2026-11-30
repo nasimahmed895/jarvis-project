@@ -72,6 +72,7 @@ _LVL3_IRREVERSIBLE = frozenset({
     "send_message",                      # outbound SMS / IM
     "email_manager.send",
     "jobs.apply",                        # external application submission
+    "credential.login",                  # types a stored password into a website (P2 audit)
     "education.enroll",                  # payment or identity
 })
 

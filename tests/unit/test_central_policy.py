@@ -345,7 +345,7 @@ _MODULE_OF = {
     "crm.delete_contact": "crm", "computer_settings.restart": "computer_settings",
     "computer_settings.shutdown": "computer_settings",
     "browser_control.start_debug": "browser_control", "jobs.apply": "jobs",
-    "education.enroll": "education",
+    "education.enroll": "education", "credential.login": "credential",
 }
 
 
