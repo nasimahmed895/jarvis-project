@@ -374,6 +374,8 @@ class _SysMetrics:
         # pynvml — subprocess-free; initialise once and reuse the handle.
         # Re-initialising NVML on every poll is slow, so cache it and stop
         # retrying pynvml entirely once it proves unavailable here.
+        if self._pynvml_ok is None and _OS == "Darwin":
+            self._pynvml_ok = False        # no NVIDIA GPU on a Mac: skip the import (P3-06)
         if self._pynvml_ok is not False:
             try:
                 if self._pynvml_h is None:
