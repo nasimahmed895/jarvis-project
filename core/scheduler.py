@@ -148,6 +148,7 @@ class Scheduler:
         self._enforce = bool(enforce_limits)
         self._thread: Optional[threading.Thread] = None
         self._tstop = threading.Event()
+        self._maintenance: list = []          # [fn, every_s, last_run] (P3.9)
         self._conn = sqlite3.connect(
             str(self._path), check_same_thread=False,
             detect_types=sqlite3.PARSE_DECLTYPES,
@@ -395,12 +396,39 @@ class Scheduler:
         self._thread.start()
         return True
 
+    def add_maintenance(self, fn: Callable[[], object], every_s: float) -> None:
+        """Run `fn()` on the scheduler thread at most every `every_s` seconds
+        (Phase 3 / P3.9: periodic reflection without another thread). Never
+        while the killswitch is active; an exception is logged, not raised."""
+        self._maintenance.append([fn, max(60.0, float(every_s)), 0.0])
+
+    def run_maintenance(self, now: float | None = None) -> int:
+        now = self._clock() if now is None else now
+        ran = 0
+        if _killswitch_active():
+            return 0
+        for item in self._maintenance:
+            fn, every, last = item
+            if now - last < every:
+                continue
+            item[2] = now
+            try:
+                fn()
+                ran += 1
+            except Exception as e:
+                _log.error("scheduler_maintenance_err", extra={"err": str(e)[:200]})
+        return ran
+
     def _thread_loop(self) -> None:
         while not self._tstop.is_set():
             try:
                 self.tick()
             except Exception as e:
                 _log.error("scheduler_tick_err", extra={"err": str(e)})
+            try:
+                self.run_maintenance()
+            except Exception as e:
+                _log.error("scheduler_maintenance_err", extra={"err": str(e)})
             self._tstop.wait(self._tick_secs)
 
     def stop_background(self, timeout: float = 5.0) -> bool:

@@ -152,3 +152,24 @@ def test_schedule_classification():
     from core import approval, policy
     assert approval.classify("schedule", {"action": "list"}).level == 1
     assert policy.evaluate("schedule", {"action": "add"}, kind="action").action == policy.ALLOW
+
+
+# ---------------------------------------------------------------- P3.9
+def test_maintenance_runs_on_cadence_and_never_during_stop(tmp_path):
+    calls = []
+    s = Scheduler(tmp_path / "s.sqlite")
+    s.add_maintenance(lambda: calls.append(1), 3600)
+    assert s.run_maintenance(now=10_000) == 1
+    assert s.run_maintenance(now=10_100) == 0                 # not yet due
+    assert s.run_maintenance(now=13_700) == 1
+    killswitch.trigger("t")
+    assert s.run_maintenance(now=20_000) == 0
+    killswitch.reset()
+    s.add_maintenance(lambda: 1 / 0, 60)                      # errors are contained
+    assert s.run_maintenance(now=30_000) >= 1
+
+
+def test_reflection_is_registered_once_on_the_process_scheduler():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[2] / "main.py").read_text(encoding="utf-8")
+    assert "agent_reflection.run_if_due" in src and "_jarvis_maint" in src

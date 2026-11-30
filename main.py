@@ -3171,6 +3171,12 @@ class JarvisLive(DispatchMixin):
                                 BASE_DIR / "memory" / "schedules.sqlite",
                                 fire_fn=goal_runner.scheduled_fire,
                                 enforce_limits=True)
+                            if not getattr(_sched, "_jarvis_maint", False):
+                                # P3.9: reflection re-checks hourly (it has its own
+                                # 20 h cooldown), so a Mac left running still reflects.
+                                _sched.add_maintenance(
+                                    lambda: agent_reflection.run_if_due(log=lambda m: None), 3600)
+                                _sched._jarvis_maint = True
                             _sched.start_background()
                             startup_status.record("scheduler", startup_status.OK)
                         except Exception as _sc_err:
