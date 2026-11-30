@@ -299,6 +299,11 @@ class MicroExecutor:
                                     attempts=attempts, tool=tool, args=args,
                                     priority=priority, verify=verify)
 
+            from core.tool_result import is_failure as _is_failure
+            if _is_failure(result):
+                return self._finish(t0, "failed", result=result, error=str(result)[:300],
+                                    attempts=attempts, tool=tool, args=args,
+                                    priority=priority, verify=verify)
             if _refusal.is_refusal(result):
                 return self._finish(t0, "failed", result=result,
                                     error=_refusal.as_error(result),

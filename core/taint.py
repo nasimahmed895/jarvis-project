@@ -224,7 +224,8 @@ def after_result(tool: str, args: Optional[dict], result: Any, *, kind: str = ""
         return result
     try:
         from core.refusal import is_refusal
-        if is_refusal(result):          # our own gate's typed refusal only
+        from core.tool_result import is_failure
+        if is_refusal(result) or is_failure(result):   # our own typed text, not outside content
             return result
     except Exception:
         pass

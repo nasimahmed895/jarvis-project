@@ -62,6 +62,15 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
 
 class TestRestart(Base):
+    async def test_ids_from_another_queue_database_do_not_collide(self):
+        from core.approval_queue import ApprovalQueue
+        other = ApprovalQueue(self.base / "other.sqlite")
+        aid = other.request("c", "t", {}, ttl=60)
+        confirm.mark_issued(other, aid)
+        self.assertTrue(confirm.issued_in_this_process(aid, other))
+        self.assertFalse(confirm.issued_in_this_process(aid, self.q))   # same id, other DB
+        other.close()
+
     async def test_restart_reasks_with_a_fresh_approval_and_runs_once_on_approve(self):
         tid, sid = self.task()
         w = self.worker()

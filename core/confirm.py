@@ -246,7 +246,7 @@ def request(key: str, title: str, detail: str, run: Callable[[], str],
                 category or "confirm", tool or key, summary=f"{title} — {detail}",
                 ttl=TIMEOUT_SECONDS, step_id=_step_ctx.get(),
                 args_hash=p.args_hash)
-            _issued_ids.add(p.approval_id)
+            _issued_ids.add((_qkey(q), p.approval_id))
         except Exception as e:
             p.approval_id = None
             _log(f"ERR: approval queue unavailable — {e}")
@@ -525,8 +525,20 @@ def pending_title() -> str:
         return _pending.title
 
 
-def issued_in_this_process(approval_id) -> bool:
-    return approval_id in _issued_ids
+def _qkey(q) -> str:
+    """Identify a queue by its database path (ids restart at 1 per file)."""
+    path = getattr(q, "_path", None) or getattr(q, "path", None)
+    return str(path) if path else f"obj:{id(q)}"
+
+
+def mark_issued(q, approval_id) -> None:
+    _issued_ids.add((_qkey(q), approval_id))
+
+
+def issued_in_this_process(approval_id, q=None) -> bool:
+    if q is None:
+        q = _q()
+    return (_qkey(q), approval_id) in _issued_ids
 
 
 def pending_token() -> str:

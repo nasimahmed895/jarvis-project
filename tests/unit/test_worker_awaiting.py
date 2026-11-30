@@ -127,6 +127,9 @@ class TestExpiryAndRestart(AwaitingBase):
         await self.drive()
         aid = self.q.request("lvl3", "gated", {}, ttl=60)
         self.q.link_step(aid, a)
+        # Raised by THIS process (Live reconnect, not a restart): stays parked.
+        # A row from a previous process is re-asked instead (Phase 1 / P1.3).
+        confirm.mark_issued(self.q, aid)
         w2 = TaskWorker(dispatch=self.dispatch, notify=lambda _m: None,
                         approval_queue=self.q)
         w2._rehydrate()
@@ -138,12 +141,27 @@ class TestExpiryAndRestart(AwaitingBase):
         self.assertEqual(self.calls, ["gated"])      # not re-dispatched
 
     async def test_rehydrate_still_resets_running(self):
+        """A READ-ONLY step interrupted by a crash is retried."""
         tid = tasks.create_task("g")
-        s = tasks.add_step(tid, 1, "v", "plain", {}, [])
+        s = tasks.add_step(tid, 1, "v", "web_search", {"query": "x"}, [])
         tasks.set_task_status(tid, "running")
         tasks.set_step_status(s, "running")
         self.w._rehydrate()
         self.assertEqual(tasks.get_step(s)["status"], "planned")
+
+    async def test_rehydrate_never_retries_a_side_effect_step(self):
+        """Phase 2 / P2-04: a step that may already have acted (send, write,
+        move...) is failed honestly instead of being run a second time."""
+        tid = tasks.create_task("g")
+        s = tasks.add_step(tid, 1, "send", "send_message", {"receiver": "a"}, [])
+        b = tasks.add_step(tid, 2, "log", "web_search", {}, [s])
+        tasks.set_task_status(tid, "running")
+        tasks.set_step_status(s, "running")
+        self.w._rehydrate()
+        st = tasks.get_step(s)
+        self.assertEqual(st["status"], "failed")
+        self.assertIn("duplicate side effect", st["error"])
+        self.assertEqual(tasks.get_step(b)["status"], "cancelled")
 
     async def test_unlinked_awaiting_expires_on_fallback_deadline(self):
         tid, a, b = self.make_task()

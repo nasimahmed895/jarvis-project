@@ -31,6 +31,7 @@ from core import killswitch as _killswitch
 from core import confirm as _confirm
 from core import approval_queue as _aq
 from core import refusal as _refusal
+from core import tool_result as _tool_result
 from core.resource_gate import OPEN_GATE
 
 
@@ -233,6 +234,16 @@ class TaskWorker:
         for s in _tasks.list_tasks(status="running"):
             for step in _tasks.task_steps(s["id"]):
                 if step["status"] == "running":
+                    if _tool_result.has_side_effects(step.get("tool") or "", step.get("args") or {}):
+                        # P2-04: it may have acted before the crash; running
+                        # it again could send/pay/move twice. Fail honestly.
+                        _tasks.set_step_status(
+                            step["id"], "failed",
+                            error=(f"{_tool_result.FAILED_PREFIX} interrupted by a restart "
+                                   f"mid-action; not retried automatically to avoid a "
+                                   f"duplicate side effect - check the result manually"))
+                        self._cancel_dependents(s["id"], step["id"])
+                        continue
                     _tasks.set_step_status(
                         step["id"], "planned",
                         error="(restarted after crash)",
@@ -261,7 +272,7 @@ class TaskWorker:
             return False
         if not rows:
             return False
-        if any(_confirm.issued_in_this_process(r["id"]) for r in rows):
+        if any(_confirm.issued_in_this_process(r["id"], q) for r in rows):
             return False                       # live in this process: not a restart
         if any(r["status"] in ("approved", "consumed") for r in rows):
             return False                       # decided before the restart: let the sweep/outcome settle it
@@ -356,7 +367,8 @@ class TaskWorker:
                     _journal.write("step_done", step_id=sid, verb=verb,
                                    tool=tool, result=text, repairs=repairs)
                     return
-                timeout_s = step.get("timeout_s")
+                # P2-04: every step has a budget (planner value, else per-tool default).
+                timeout_s = step.get("timeout_s") or _tool_result.timeout_for(tool)
                 dispatched_at = time.time()
                 try:
                     with _confirm.step_scope(sid):
@@ -372,6 +384,15 @@ class TaskWorker:
                     _journal.write("step_timeout", step_id=sid, tool=tool,
                                    args=args, timeout_s=timeout_s,
                                    repairs=repairs)
+                    if _tool_result.has_side_effects(tool, args):
+                        # The action may still complete in its thread: the
+                        # outcome is UNKNOWN. Replanning could repeat it.
+                        err = (f"{_tool_result.FAILED_PREFIX} timeout after {timeout_s}s - "
+                               f"outcome unknown; not retried to avoid a duplicate action")
+                        _tasks.set_step_status(sid, "failed", error=err)
+                        self._cancel_dependents(task_id, sid)
+                        self._notify(f"SYS: ✗ {verb} — {err}")
+                        return
                     _tasks.set_step_status(sid, "failed", error=err)
                     if await self._attempt_replan(task_id, step, err):
                         return
@@ -415,8 +436,12 @@ class TaskWorker:
                     _journal.write("step_result_discarded", step_id=sid,
                                    tool=tool, reason="cancelled")
                     return
-                ok, why = _verify(verify or None, result, tool, args,
-                                  pre_url=pre_url)
+                if _tool_result.is_failure(result):
+                    # The tool reported its own failure (typed): not a result.
+                    ok, why = False, str(result)[:300]
+                else:
+                    ok, why = _verify(verify or None, result, tool, args,
+                                      pre_url=pre_url)
                 if ok:
                     _tasks.set_step_status(sid, "done", result=str(result)[:4000])
                     self._notify(f"SYS: ✓ {verb}")

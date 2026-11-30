@@ -1529,6 +1529,17 @@ class JarvisLive:
             return central_policy.NATIVE
         return central_policy.UNKNOWN
 
+    async def _bounded(self, name: str, fut):
+        """P2-04: every live tool call has a wall-clock budget. On timeout the
+        model gets a typed FAILED result saying the outcome is UNKNOWN (the
+        thread may still finish), never a silent hang or a fake success."""
+        from core import tool_result as _tr
+        limit = _tr.timeout_for(name)
+        try:
+            return await asyncio.wait_for(fut, timeout=limit)
+        except (asyncio.TimeoutError, TimeoutError):
+            return _tr.timed_out(name, limit)
+
     def _approved_rerun(self, coro_factory):
         """Build the callable core.confirm runs (off the Qt thread) after a
         human accepts: it re-enters the dispatcher on the event loop with the
@@ -1893,7 +1904,8 @@ class JarvisLive:
                     args["file_path"] = self.ui.current_file
                 _ctx = {"player": self.ui, "speak": self.speak,
                         "response": None, "session_memory": None}
-                r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
+                r = await self._bounded(name, loop.run_in_executor(
+                    None, lambda: self._action_registry.run(name, args, _ctx)))
                 result = r or "Done."
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
@@ -1905,17 +1917,17 @@ class JarvisLive:
                     self.ui.show_content(_label, r)
 
             elif name.startswith("mcp__") and self._mcp.has(name):
-                r = await loop.run_in_executor(
+                r = await self._bounded(name, loop.run_in_executor(
                     None,
                     lambda: self._mcp.call(name, args),
-                )
+                ))
                 result = r or "Done."
             else:
                 if self._plugin_registry.has(name):
-                    r = await loop.run_in_executor(
+                    r = await self._bounded(name, loop.run_in_executor(
                         None,
                         lambda: self._plugin_registry.run(name, args, player=self.ui, session_memory=None)
-                    )
+                    ))
                     result = r or "Done."
                 else:
                     result = f"Unknown tool: {name}"
