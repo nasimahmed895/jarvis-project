@@ -7797,7 +7797,8 @@ class MainWindow(QMainWindow):
             data["user_name"] = user_name.strip()
             if ui_color:
                 data["ui_color"] = ui_color.strip().lower()
-            API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+            from core import secrets as _sec
+            _sec.write_config_secure(data, API_FILE)      # 0600 (P3-01)
             self._log.append_log(f"SYS: Identity updated — {display}")
             if color_changed:
                 self._log.append_log(f"SYS: UI colour applied — {ui_color}")
@@ -8171,7 +8172,9 @@ class MainWindow(QMainWindow):
         if not API_FILE.exists(): return False
         try:
             d = json.loads(API_FILE.read_text(encoding="utf-8"))
-            return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
+            from core import secrets as _sec
+            # P3-01: the key may live in the keychain (not in the file).
+            return _sec.has_gemini_key(d) and bool(d.get("os_system"))
         except Exception:
             return False
 
@@ -8220,7 +8223,19 @@ class MainWindow(QMainWindow):
         if llm_model:
             merged["llm_model"] = llm_model
 
-        API_FILE.write_text(json.dumps(merged, indent=4), encoding="utf-8")
+        # P3-01: secrets go to the macOS Keychain (verified by read-back) and
+        # are left out of the file; without a keychain the file is 0600.
+        from core import secrets as _sec
+        if "llm_api_key" not in merged:
+            _sec.keychain_delete("llm_api_key")
+        where = _sec.save_config_with_secrets(merged, API_FILE)
+        try:
+            from core import gemini as _g
+            _g.api_key(refresh=True)
+        except Exception:
+            pass
+        if where.get("gemini_api_key") == "file":
+            self._log.append_log("SYS: Keychain unavailable — key saved in config/api_keys.json (owner-only file).")
 
         self._ready = True
         if self._overlay:

@@ -334,18 +334,19 @@ def _get_api_key() -> str:
     env = os.environ.get("GEMINI_API_KEY", "").strip()
     if env:
         return env
-    # The setup screen writes config/api_keys.json, so it wins over the
-    # keychain: a key re-entered after "API key invalid" must take effect.
+    # P3-01: the setup screen now writes the Keychain (and deletes a stale
+    # keychain copy when it has to fall back to the file), so the keychain
+    # is current; the 0600 file is the fallback / legacy location.
     try:
-        with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-            key = str(json.load(f).get("gemini_api_key") or "").strip()
+        from core import secrets as _sec
+        key = (_sec.keychain_get("gemini_api_key") or "").strip()
     except Exception:
         key = ""
     if key:
         return key
     try:
-        from core import gemini as _gm
-        key = (_gm.api_key(refresh=True) or "").strip()
+        with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+            key = str(json.load(f).get("gemini_api_key") or "").strip()
     except Exception:
         key = ""
     if key:

@@ -212,3 +212,131 @@ def decrypt_bytes(blob: bytes) -> bytes | None:
     except Exception as e:  # InvalidToken + generic
         print(f"[Secrets] decrypt failed: {type(e).__name__}: {e}")
         return None
+
+
+# ── Phase 3 / P3-01: keychain as the primary store for API keys ─────────────
+
+#: Fields of config/api_keys.json that are secrets (never plaintext when a
+#: keychain is reachable).
+SECRET_FIELDS = ("gemini_api_key", "llm_api_key")
+CONFIG_PATH = _BASE_DIR / "config" / "api_keys.json"
+
+
+def keychain_get(name: str) -> str | None:
+    """Keychain ONLY (no plaintext fallback)."""
+    kr = _try_keyring()
+    if kr is None:
+        return None
+    try:
+        v = kr.get_password(_SERVICE_NAME, _API_KEY_PREFIX + name)
+        return (v or "").strip() or None
+    except Exception:
+        return None
+
+
+def keychain_delete(name: str) -> bool:
+    kr = _try_keyring()
+    if kr is None:
+        return False
+    try:
+        kr.delete_password(_SERVICE_NAME, _API_KEY_PREFIX + name)
+        return True
+    except Exception:
+        return False
+
+
+def store_secret(name: str, value: str) -> str:
+    """Store a secret. Returns "keychain" when it was written AND read back
+    from the OS keychain, otherwise "file" (the caller keeps it in the 0600
+    config file). On "file", any older keychain copy is deleted so a stale
+    keychain value can never shadow the newly entered one."""
+    value = (value or "").strip()
+    if not value:
+        keychain_delete(name)
+        return "file"
+    if set_api_key(name, value) and keychain_get(name) == value:
+        return "keychain"
+    keychain_delete(name)
+    return "file"
+
+
+def write_config_secure(data: dict, path: Path | None = None) -> None:
+    """Write the config JSON readable by the owner only (0600 from creation)."""
+    import json as _json
+    p = Path(path or CONFIG_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(_json.dumps(data, indent=4))
+    os.replace(tmp, p)
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def save_config_with_secrets(data: dict, path: Path | None = None) -> dict:
+    """Persist a config dict: SECRET_FIELDS go to the keychain when possible
+    (and are removed from the file), everything else to the 0600 file.
+    Returns {field: "keychain"|"file"} for the secrets present. Never logs
+    or returns secret values."""
+    out = dict(data)
+    where: dict = {}
+    for f in SECRET_FIELDS:
+        if f in out and out[f]:
+            where[f] = store_secret(f, str(out[f]))
+            if where[f] == "keychain":
+                out.pop(f, None)
+    write_config_secure(out, path)
+    return where
+
+
+def has_gemini_key(cfg: dict | None = None) -> bool:
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        return True
+    if keychain_get("gemini_api_key"):
+        return True
+    return bool((cfg or {}).get("gemini_api_key"))
+
+
+def migrate_plaintext(path: Path | None = None, *, remove: bool = False) -> dict:
+    """Copy plaintext secrets from the config file into the keychain and
+    verify each by read-back. Only with remove=True (explicit owner choice)
+    are they then deleted from the file. Returns a value-free report."""
+    import json as _json
+    p = Path(path or CONFIG_PATH)
+    report = {"migrated": [], "failed": [], "removed": [], "file": str(p)}
+    if not p.exists():
+        return report
+    data = _json.loads(p.read_text(encoding="utf-8") or "{}")
+    for f in SECRET_FIELDS:
+        v = str(data.get(f) or "").strip()
+        if not v:
+            continue
+        if set_api_key(f, v) and keychain_get(f) == v:
+            report["migrated"].append(f)
+            if remove:
+                data.pop(f, None)
+                report["removed"].append(f)
+        else:
+            report["failed"].append(f)
+    if remove and report["removed"]:
+        write_config_secure(data, p)
+    return report
+
+
+def restore_to_file(path: Path | None = None) -> dict:
+    """Rollback: copy keychain secrets back into the (0600) config file."""
+    import json as _json
+    p = Path(path or CONFIG_PATH)
+    data = _json.loads(p.read_text(encoding="utf-8") or "{}") if p.exists() else {}
+    restored = []
+    for f in SECRET_FIELDS:
+        v = keychain_get(f)
+        if v:
+            data[f] = v
+            restored.append(f)
+    if restored:
+        write_config_secure(data, p)
+    return {"restored": restored, "file": str(p)}
