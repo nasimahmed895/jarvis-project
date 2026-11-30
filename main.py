@@ -1019,6 +1019,15 @@ class JarvisLive:
             # would let the worker mark it done and verification pass.
             from core.refusal import RefusedError as _RefusedError, reason_of as _reason_of
             raise _RefusedError(_reason_of(_gate_text))
+        _out = await self._agent_dispatch_body(tool, args)
+        try:          # P1.7: envelope outside content, taint the task
+            from core import taint as _taint
+            _out = _taint.after_result(tool, args, _out)
+        except Exception:
+            pass
+        return _out
+
+    async def _agent_dispatch_body(self, tool: str, args: dict) -> str:
         loop = asyncio.get_event_loop()
         # Blocking tools run via run_in_thread so the worker-step context
         # (unattended-step marker, approval->step linking) reaches the thread.
@@ -1948,6 +1957,12 @@ class JarvisLive:
         except Exception:
             _sched = None
         _extra = {"scheduling": _sched} if _sched else {}
+        # P1.7: outside content is enveloped as data and taints the context.
+        try:
+            from core import taint as _taint
+            result = _taint.after_result(name, args, result)
+        except Exception:
+            pass
         return types.FunctionResponse(
             id=fc.id, name=name,
             response={"result": result},

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("_native_tool_names", "_tool_kind", "_approved_rerun",
-           "_agent_dispatch", "_execute_tool_inner")
+           "_agent_dispatch", "_agent_dispatch_body", "_execute_tool_inner")
 
 
 @dataclass

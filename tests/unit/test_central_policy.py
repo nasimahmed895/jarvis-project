@@ -152,7 +152,7 @@ def test_approved_action_runs_once_with_exact_args(loop, hud, q):
     aid = confirm.pending_approval_id()
     confirm.resolve(True, token=confirm.pending_token())
     (o,) = wait_outcome(hud)
-    assert o["status"] == "done" and o["result"] == "written"
+    assert o["status"] == "done" and "written" in o["result"]     # MCP output is enveloped (P1.7)
     assert ran == [{"path": "/tmp/x"}]
     assert q.get(aid)["status"] == "consumed"
     confirm.resolve(True, token=confirm.pending_token())                                     # duplicate click
@@ -206,7 +206,8 @@ def test_self_gated_tool_is_delegated_to_its_module_gate(loop, hud):
 
 def test_read_only_tool_runs_without_prompt(loop, hud):
     h, ran = mk(loop)
-    assert live(h, loop, "web_search", {"query": "x"}) == "results"
+    out = live(h, loop, "web_search", {"query": "x"})
+    assert "results" in out and out.startswith("[UNTRUSTED CONTENT from web_search")   # P1.7 envelope
     assert hud.shown == []
 
 

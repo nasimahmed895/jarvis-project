@@ -174,6 +174,17 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
         if cls.key in SELF_GATED or tool in SELF_GATED:
             return d(DELEGATE, "LVL3 with its own on-screen confirmation")
         return d(ASK, "LVL3 irreversible action")
+    if cls.level == 2:
+        # P1.7: after outside content (web/email/files/MCP) was read in this
+        # context, an outbound or state-changing action needs the owner:
+        # the instruction to do it may have come from that content.
+        try:
+            from core import taint
+            src = taint.active(taint.current_task_id())
+            if src and taint.needs_owner_when_tainted(cls.key, tool):
+                return d(ASK, f"untrusted content from {src} was read; owner must confirm")
+        except Exception:
+            pass
     return d(ALLOW, cls.reason)
 
 

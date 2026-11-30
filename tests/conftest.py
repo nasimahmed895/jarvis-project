@@ -58,3 +58,16 @@ def _isolated_approval_queue(tmp_path_factory, monkeypatch):
     yield
     approval_queue.reset_default()
     confirm.use_queue(confirm._UNSET)
+
+
+@pytest.fixture(autouse=True)
+def _reset_prompt_injection_taint():
+    """Phase 1 / P1.7: taint is process state; never leak it between tests."""
+    try:
+        from core import taint
+        taint.clear()
+        with taint._lock:
+            taint._tasks.clear()
+    except Exception:
+        pass
+    yield
