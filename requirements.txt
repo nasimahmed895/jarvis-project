@@ -17,7 +17,7 @@ google-genai>=2.8.0,<3
 
 # ── Web search & browser control ──────────────────────────────────────────────
 requests>=2.31,<3
-beautifulsoup4>=4.12,<5
+# REMOVED (Phase 2 / P2-06: not imported anywhere): beautifulsoup4>=4.12,<5
 playwright>=1.40,<2
 
 # ── Video on the HUD ──────────────────────────────────────────────────────────
@@ -34,8 +34,8 @@ playwright>=1.40,<2
 yt-dlp
 
 # ── Automation / input control ────────────────────────────────────────────────
-pyautogui
-pyperclip
+pyautogui>=0.9.54,<1
+pyperclip>=1.8,<2
 
 # ── Vision & media ────────────────────────────────────────────────────────────
 pillow>=10,<13
@@ -44,8 +44,8 @@ mss>=9,<11
 
 # ── System, files & documents ─────────────────────────────────────────────────
 psutil>=5.9,<8
-send2trash                   # file_controller — recoverable deletes
-python-pptx                  # file_processor — presentation reading
+send2trash>=1.8,<3                   # file_controller — recoverable deletes
+python-pptx>=1.0,<2                  # file_processor — presentation reading
 
 # ── Remote dashboard (control from your phone) ────────────────────────────────
 fastapi>=0.110,<1
@@ -67,13 +67,13 @@ keyring>=24,<26
 # it work on the next launch, not send you back to pip. Every one of these is
 # imported inside a try/except at the point of use, so an uninstalled extra
 # disables exactly one plugin and never touches the rest of the app.
-google-api-python-client     # gmail_control, calendar_control — OAuth
-google-auth-oauthlib         # gmail_control, calendar_control — OAuth
-tinytuya                     # home_assistant — Tuya / Smart Life bulbs
-paho-mqtt                    # printer_control — MQTT printers
-openpyxl                     # excel_writer — spreadsheet output
+# REMOVED (Phase 2 / P2-06: not imported anywhere): google-api-python-client     # gmail_control, calendar_control — OAuth
+# REMOVED (Phase 2 / P2-06: not imported anywhere): google-auth-oauthlib         # gmail_control, calendar_control — OAuth
+# REMOVED (Phase 2 / P2-06: not imported anywhere): tinytuya                     # home_assistant — Tuya / Smart Life bulbs
+# REMOVED (Phase 2 / P2-06: not imported anywhere): paho-mqtt                    # printer_control — MQTT printers
+# REMOVED (Phase 2 / P2-06: not imported anywhere): openpyxl                     # excel_writer — spreadsheet output
 youtube-transcript-api>=1.0,<2   # youtube_video (1.x instance API; P2-03) — transcript fetch for summaries
-pygetwindow                  # game_updater, chat_takeover — window geometry
+pygetwindow>=0.0.9,<1                  # game_updater, chat_takeover — window geometry
 
 # ── Windows-only (pip skips these automatically on macOS / Linux) ─────────────
 comtypes;   sys_platform == "win32"
@@ -92,10 +92,10 @@ pywinauto;  sys_platform == "win32"
 ddgs>=9,<10                  # web_search — the maintained successor to
                              # duckduckgo-search, which is tried first and
                              # falls back to the old name automatically
-pdfplumber                   # file_processor — PDF text and tables
-PyPDF2                       # file_processor — PDF fallback reader
-python-docx                  # file_processor — .docx reading
-pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
+pdfplumber>=0.11,<1                   # file_processor — PDF text and tables
+PyPDF2>=3,<4                       # file_processor — PDF fallback reader
+python-docx>=1.1,<2                  # file_processor — .docx reading
+pynvml>=11,<14                       # system_monitor + the HUD's GPU meter (NVIDIA)
 
 # ── Optional: heavy extras, install only if you want the feature ──────────────
 # Left out on purpose — together they are several hundred megabytes, which is a

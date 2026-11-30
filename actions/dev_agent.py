@@ -21,6 +21,20 @@ MAX_FIX_ATTEMPTS = 5
 # Model choice, timeout and fallback ladder all live in core/gemini.py.
 from core import gemini
 
+
+def _project_python(project_dir: Path) -> str:
+    """Interpreter of the project's OWN virtualenv (created on first use).
+    Phase 2 / P2-06: packages a generated project asks for used to be
+    pip-installed into JARVIS's interpreter - arbitrary third-party code
+    landing in the assistant's own process. Now they stay in
+    <project>/.venv, and the project runs with that interpreter."""
+    venv = Path(project_dir) / ".venv"
+    py = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    if not py.exists():
+        subprocess.run([sys.executable, "-m", "venv", str(venv)],
+                       capture_output=True, text=True, timeout=120, check=True)
+    return str(py)
+
 MODEL_PLANNER    = gemini.SMART
 MODEL_WRITER     = gemini.SMART
 
@@ -249,7 +263,7 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
     for dep in dependencies:
         pkg_name = re.split(r"[>=<!]", dep)[0].strip()
         result = subprocess.run(
-            [sys.executable, "-m", "pip", "show", pkg_name],
+            [_project_python(project_dir), "-m", "pip", "show", pkg_name],
             capture_output=True, text=True
         )
         if result.returncode != 0:
@@ -263,7 +277,7 @@ def _install_dependencies(dependencies: list[str], project_dir: Path) -> str:
     print(f"[DevAgent] 📦 Installing: {to_install}")
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "pip", "install"] + to_install,
+            [_project_python(project_dir), "-m", "pip", "install"] + to_install,
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             timeout=120, cwd=str(project_dir)
@@ -301,7 +315,7 @@ def _run_project(run_command: str, project_dir: Path, timeout: int = 30) -> str:
     try:
         parts = run_command.split()
         if parts[0].lower() == "python":
-            parts[0] = sys.executable
+            parts[0] = _project_python(project_dir)
 
         result = subprocess.run(
             parts,
@@ -342,7 +356,7 @@ def _try_auto_install(error_output: str, project_dir: Path) -> bool:
     print(f"[DevAgent] 🔧 Auto-installing missing package: {pkg}")
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", pkg],
+            [_project_python(project_dir), "-m", "pip", "install", pkg],
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
             timeout=60, cwd=str(project_dir)
