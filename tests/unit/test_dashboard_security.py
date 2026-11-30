@@ -120,26 +120,46 @@ def test_logout_forget_device_revokes_pairing_and_its_sessions(server, client):
 
 
 # -------------------------------------------------------------- websockets
-def test_websocket_rejects_missing_revoked_and_cross_origin(server, client):
+# Phase 3 / P3-02: the token is the FIRST message, never a URL parameter.
+def _auth_ws(ws, tok):
+    ws.send_json({"type": "auth", "token": tok})
+
+
+def test_websocket_rejects_missing_bogus_revoked_and_cross_origin(server, client):
     from starlette.websockets import WebSocketDisconnect
     with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("/ws?token=bogus") as ws:
+        with client.websocket_connect("/ws") as ws:
+            _auth_ws(ws, "bogus")
             ws.receive_json()
     tok, _ = _login(server, client)
     with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect(f"/ws?token={tok}",
-                                      headers={"origin": "https://evil.example"}) as ws:
+        with client.websocket_connect("/ws", headers={"origin": "https://evil.example"}) as ws:
+            _auth_ws(ws, tok)
+            ws.receive_json()
+    with pytest.raises(WebSocketDisconnect):                # first message is not auth
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "command", "text": "x"})
             ws.receive_json()
     client.post("/api/logout", headers=_h(tok))
     with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws") as ws:
+            _auth_ws(ws, tok)
+            ws.receive_json()
+
+
+def test_query_string_token_is_ignored(server, client):
+    from starlette.websockets import WebSocketDisconnect
+    tok, _ = _login(server, client)
+    with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(f"/ws?token={tok}") as ws:
+            ws.send_json({"type": "noop"})                  # no auth message
             ws.receive_json()
 
 
 def test_websocket_same_origin_accepted_and_commands_queue(server, client):
     tok, _ = _login(server, client)
-    with client.websocket_connect(f"/ws?token={tok}",
-                                  headers={"origin": "http://testserver"}) as ws:
+    with client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as ws:
+        _auth_ws(ws, tok)
         ws.send_json({"type": "command", "text": "status"})
         ws.send_json({"type": "noop"})            # round trip so the command is processed
     assert server._command_queue.get_nowait() == "status"
@@ -147,7 +167,8 @@ def test_websocket_same_origin_accepted_and_commands_queue(server, client):
 
 def test_revoked_token_cannot_send_on_open_socket(server, client):
     tok, _ = _login(server, client)
-    with client.websocket_connect(f"/ws?token={tok}") as ws:
+    with client.websocket_connect("/ws") as ws:
+        _auth_ws(ws, tok)
         server._tokens.revoke(tok)                 # revoked while connected
         ws.send_json({"type": "command", "text": "rm"})
         from starlette.websockets import WebSocketDisconnect
@@ -156,6 +177,39 @@ def test_revoked_token_cannot_send_on_open_socket(server, client):
                 ws.receive_json()
         assert ei.value.code == 4001
     assert server._command_queue.empty()
+
+
+# ------------------------------------------------------- download tickets
+def test_download_needs_a_single_use_ticket_bound_to_the_file(server, client, tmp_path):
+    server._uploads_dir = tmp_path
+    (tmp_path / "a.txt").write_text("A")
+    (tmp_path / "b.txt").write_text("B")
+    tok, _ = _login(server, client)
+    assert client.get(f"/uploads/a.txt?token={tok}").status_code == 401      # old way: gone
+    assert client.post("/api/download-ticket", json={"name": "a.txt"}).status_code == 401
+    t = client.post("/api/download-ticket", headers=_h(tok), json={"name": "a.txt"}).json()["ticket"]
+    assert client.get(f"/uploads/b.txt?ticket={t}").status_code == 401        # other file
+    t = client.post("/api/download-ticket", headers=_h(tok), json={"name": "a.txt"}).json()["ticket"]
+    r = client.get(f"/uploads/a.txt?ticket={t}")
+    assert r.status_code == 200 and r.text == "A"
+    assert client.get(f"/uploads/a.txt?ticket={t}").status_code == 401        # single use
+
+
+def test_download_ticket_expires(server, client, tmp_path, monkeypatch):
+    server._uploads_dir = tmp_path
+    (tmp_path / "a.txt").write_text("A")
+    tok, _ = _login(server, client)
+    t = client.post("/api/download-ticket", headers=_h(tok), json={"name": "a.txt"}).json()["ticket"]
+    real = time.time
+    monkeypatch.setattr(dash.time, "time", lambda: real() + 61)
+    assert client.get(f"/uploads/a.txt?ticket={t}").status_code == 401
+
+
+def test_client_never_puts_the_token_in_a_url():
+    from pathlib import Path
+    html = (Path(dash.__file__).parent / "static" / "app.html").read_text(encoding="utf-8")
+    assert "?token=" not in html and "token=${" not in html
+    assert "{type:'auth', token:_authToken}" in html and "/api/download-ticket" in html
 
 
 # -------------------------------------------------------- request security

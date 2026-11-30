@@ -679,6 +679,7 @@ class DashboardServer:
         self._tokens                      = _TokenStore(TOKEN_TTL_SECS)
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._ws_tokens: dict             = {}   # WebSocket → auth token (revocation closes it)
+        self._dl_tickets: dict            = {}   # ticket → (filename, expires_at) single use (P3-02)
         self._remote_enabled              = False
         self._bind_host                   = LOOPBACK_HOST
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
@@ -902,6 +903,29 @@ class DashboardServer:
         def _auth(req: Request) -> bool:
             tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
             return bool(tok) and tok in self._tokens
+
+        async def _ws_first_message_auth(websocket) -> str | None:
+            """P3-02: the token arrives as the FIRST message ({"type":"auth",
+            "token":...}) within 5 s, never in the URL. Returns the token or
+            closes the socket with 4001."""
+            if not _origin_ok(websocket):
+                await websocket.accept()
+                await websocket.close(code=4001)
+                return None
+            await websocket.accept()
+            try:
+                first = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+            except Exception:
+                first = None
+            tok = str((first or {}).get("token") or "").strip() if isinstance(first, dict) \
+                and first.get("type") == "auth" else ""
+            if not tok or tok not in self._tokens:
+                try:
+                    await websocket.close(code=4001)
+                except Exception:
+                    pass
+                return None
+            return tok
 
         def _origin_ok(ws) -> bool:
             """Cross-site WebSocket hijacking guard: a browser always sends
@@ -1773,15 +1797,10 @@ class DashboardServer:
         # ── Phone mic real-time audio → Gemini Live ──────────────────────────
 
         @app.websocket("/ws/phone-audio")
-        async def phone_audio_ws(websocket: WebSocket, token: str = ""):
-            tok = token.strip()
-            if not tok or tok not in self._tokens or not _origin_ok(websocket):
-                # Accept, then close with 4001: a pre-accept close reaches the
-                # browser as 1006 and the client cannot tell it must re-login.
-                await websocket.accept()
-                await websocket.close(code=4001)
+        async def phone_audio_ws(websocket: WebSocket):
+            tok = await _ws_first_message_auth(websocket)
+            if tok is None:
                 return
-            await websocket.accept()
             self._ws_tokens[websocket] = tok
             asyncio.create_task(self.broadcast(
                 {"type": "sys", "text": "Phone microphone live."}
@@ -1883,28 +1902,45 @@ class DashboardServer:
                 pass
             return JSONResponse({"files": files})
 
-        @app.get("/uploads/{filename}")
-        async def download_file(filename: str, token: str = ""):
-            # Auth via query param — browser <a download> can't send custom headers
-            tok = token.strip()
-            if not tok or tok not in self._tokens:
+        @app.post("/api/download-ticket")
+        async def download_ticket(req: Request):
+            """P3-02: a browser <a download> cannot send the Authorization
+            header, so the session token used to ride in the URL (browser
+            history, proxy logs). Now the page asks for a ticket WITH the
+            header: single use, 60 s, bound to one file name."""
+            if not _auth(req):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"error": "Bad request"}, status_code=400)
+            name = str((body or {}).get("name") or "") if isinstance(body, dict) else ""
+            safe = re.sub(r'[/\\]', '', name)
+            if not safe:
+                return JSONResponse({"error": "Bad request"}, status_code=400)
+            now = time.time()
+            for t in [t for t, (_, exp) in self._dl_tickets.items() if exp <= now]:
+                self._dl_tickets.pop(t, None)
+            ticket = secrets.token_urlsafe(24)
+            self._dl_tickets[ticket] = (safe, now + 60)
+            return JSONResponse({"ok": True, "ticket": ticket})
+
+        @app.get("/uploads/{filename}")
+        async def download_file(filename: str, ticket: str = ""):
             safe = re.sub(r'[/\\]', '', filename)
+            entry = self._dl_tickets.pop(ticket.strip(), None) if ticket else None   # single use
+            if entry is None or entry[0] != safe or entry[1] <= time.time():
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
             path = self._uploads_dir / safe
             if not path.exists() or not path.is_file():
                 return JSONResponse({"error": "Not found"}, status_code=404)
             return FileResponse(str(path), filename=safe)
 
         @app.websocket("/ws")
-        async def ws_ep(websocket: WebSocket, token: str = ""):
-            tok = token.strip()
-            if not tok or tok not in self._tokens or not _origin_ok(websocket):
-                # Accept, then close with 4001: a pre-accept close reaches the
-                # browser as 1006 and the client cannot tell it must re-login.
-                await websocket.accept()
-                await websocket.close(code=4001)
+        async def ws_ep(websocket: WebSocket):
+            tok = await _ws_first_message_auth(websocket)
+            if tok is None:
                 return
-            await websocket.accept()
             self._clients.add(websocket)
             self._ws_tokens[websocket] = tok
             for entry in self._history[-50:]:

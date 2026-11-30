@@ -509,6 +509,23 @@ const _sessionKey = sessionStorage.getItem('jarvis_key');
 if (!_authToken) { location.replace('/login'); }
 
 function _authHeader(){ return { 'Authorization': `Bearer ${_authToken}` }; }
+// P3-02: downloads use a single-use ticket fetched WITH the auth header,
+// so the session token never appears in a URL or the browser history.
+document.addEventListener('click', async (e)=>{
+  const a = e.target.closest && e.target.closest('a[data-dl]');
+  if(!a) return;
+  e.preventDefault();
+  const name = a.dataset.dl;
+  try{
+    const r = await _authFetch('/api/download-ticket', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
+    if(!r.ok) throw new Error('ticket');
+    const {ticket} = await r.json();
+    const x = document.createElement('a');
+    x.href = `/uploads/${encodeURIComponent(name)}?ticket=${encodeURIComponent(ticket)}`;
+    x.download = name; document.body.appendChild(x); x.click(); x.remove();
+  }catch(_){ if(typeof toast==='function') toast('Download failed','err'); }
+});
 function _authFetch(url, opts = {}){
   opts.headers = Object.assign({}, opts.headers, _authHeader());
   return fetch(url, opts);
@@ -782,12 +799,14 @@ setTimeout(()=>{ if(State.status==='connecting') setStatus('idle'); }, 3000);
 
 /* ─────────────── WebSocket (chat relay + history) ─────────────── */
 const _wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-const _wsUrl   = `${_wsProto}://${location.host}/ws?token=${encodeURIComponent(_authToken)}`;
+// P3-02: no token in the URL - it is sent as the first message.
+const _wsUrl   = `${_wsProto}://${location.host}/ws`;
 let ws = null;
 let _wsConnectedAt = 0;
 function connectWS(){
   ws = new WebSocket(_wsUrl);
   ws.onopen = ()=>{
+    ws.send(JSON.stringify({type:'auth', token:_authToken}));
     _wsConnectedAt = performance.now();
     pushHistory({type:'sys', text:'Remote session active.'});
     toast('Connected to JARVIS');
@@ -1240,7 +1259,7 @@ Views.assistant = async (host, my) => {
         <div class="fc-name">${esc(name)}</div>
         <div class="fc-size">${fmtSize(size)}</div>
         ${id ? `<div class="fc-bar-wrap"><div class="fc-bar" id="${id}_bar"></div></div>` : ''}
-        ${dlUrl ? `<a class="fc-dl" href="${dlUrl}" download="${esc(name)}">⬇ Download</a>` : ''}
+        ${dlUrl ? `<a class="fc-dl" href="#" data-dl="${esc(dlUrl)}">⬇ Download</a>` : ''}
       </div>
       <div class="fc-status ${done?'done':err?'err':''}" id="${id?id+'_st':''}">${done?'✓':err?'ERR':'0%'}</div>
     `;
@@ -1254,7 +1273,7 @@ Views.assistant = async (host, my) => {
     else if(m.type==='sys') sys(m.text);
     else if(m.type==='file_received'){
       fileCard({name:m.name, size:m.size, direction:'Received', done:true,
-        dlUrl:`/uploads/${encodeURIComponent(m.name)}?token=${encodeURIComponent(_authToken)}`});
+        dlUrl:m.name});
     }
   }
 
@@ -1265,7 +1284,7 @@ Views.assistant = async (host, my) => {
     else if(m.type==='wake') sys('Wake word detected — connecting…');
     else if(m.type==='file_received'){
       fileCard({name:m.name, size:m.size, direction:'Received', done:true,
-        dlUrl:`/uploads/${encodeURIComponent(m.name)}?token=${encodeURIComponent(_authToken)}`});
+        dlUrl:m.name});
     }
     if(m.type==='log' && m.speaker==='jarvis'){
       const d=document.createElement('div');
@@ -1311,13 +1330,13 @@ Views.assistant = async (host, my) => {
       if(xhr.status===200){
         let savedName = file.name;
         try{ savedName = JSON.parse(xhr.responseText).name || file.name; }catch{}
-        const dlUrl = `/uploads/${encodeURIComponent(savedName)}?token=${encodeURIComponent(_authToken)}`;
+        const dlUrl = savedName;
         if(b){ b.style.width='100%'; b.style.background='var(--mint)'; }
         if(s){ s.textContent='✓'; s.className='fc-status done'; }
         const lbl = card.querySelector('.lbl'); if(lbl) lbl.textContent = 'Sent';
         const meta = card.querySelector('.fc-meta');
         if(meta) meta.insertAdjacentHTML('beforeend',
-          `<a class="fc-dl" href="${dlUrl}" download="${esc(savedName)}">⬇ Download back</a>`);
+          `<a class="fc-dl" href="#" data-dl="${esc(dlUrl)}">⬇ Download back</a>`);
         toast('File sent');
       } else {
         if(b) b.style.background='#FF6B6B';
@@ -2164,7 +2183,7 @@ Views.system = async (host, my) => {
   const fl = document.getElementById('file-list');
   fl.innerHTML = files.files?.length ? files.files.slice(0,20).map(f=>`
     <div class="flex justify-between items-center py-2 border-b border-white/5 last:border-b-0">
-      <a class="truncate text-cyan1 hover:underline flex items-center gap-2" href="/uploads/${encodeURIComponent(f.name)}?token=${encodeURIComponent(_authToken)}" download>
+      <a class="truncate text-cyan1 hover:underline flex items-center gap-2" href="#" data-dl="${esc(f.name)}">
         ${svg(I.attach,'w-3.5 h-3.5 shrink-0')}
         <span class="truncate">${esc(f.name)}</span>
       </a>
@@ -2273,9 +2292,10 @@ function wireMic(btn, opts){
     if(ctx.state==='suspended') await ctx.resume();
 
     const wsP = location.protocol==='https:'?'wss':'ws';
-    const w = new WebSocket(`${wsP}://${location.host}/ws/phone-audio?token=${encodeURIComponent(_authToken)}`);
+    const w = new WebSocket(`${wsP}://${location.host}/ws/phone-audio`);
     w.binaryType = 'arraybuffer';
     w.onopen = async () => {
+      w.send(JSON.stringify({type:'auth', token:_authToken}));   // P3-02
       const rate = ctx.sampleRate;
       const src  = ctx.createMediaStreamSource(stream);
       const code = `class J extends AudioWorkletProcessor{process(i){const c=i[0]?.[0];if(c)this.port.postMessage(c.slice());return true;}}registerProcessor('j',J);`;
