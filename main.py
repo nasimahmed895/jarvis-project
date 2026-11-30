@@ -3189,11 +3189,40 @@ class JarvisLive:
 
                     self._reconnect_event.clear()  # ignore requests from before this session
                     # Agent worker: lives for the session, dies with the TaskGroup
+                    # P1.8: concurrency follows CPU/RAM pressure (8 GB target).
+                    try:
+                        from core.resource_gate import ResourceGate as _RG
+                        _rgate = _RG()
+                    except Exception:
+                        _rgate = None
                     self._worker = TaskWorker(
                         dispatch=self._agent_dispatch,
                         notify=self.ui.write_log,
                         declarations=self._all_declarations,
+                        resource_gate=_rgate,
                     )
+                    # P1.9: durable notifications (goal outcomes, failures,
+                    # approvals needed) -> HUD log + phone dashboard, once.
+                    try:
+                        from core import notify as _notify_mod
+                        _sinks = [_notify_mod.CallableSink(self.ui.write_log, "hud")]
+                        if self._dashboard is not None:
+                            _dash, _lp = self._dashboard, self._loop
+
+                            def _to_phone(text, _d=_dash, _l=_lp):
+                                # Best effort: the phone is secondary; a failure
+                                # here must not re-deliver to the HUD via retry.
+                                try:
+                                    asyncio.run_coroutine_threadsafe(
+                                        _d.broadcast({"type": "sys", "text": text}), _l).result(5)
+                                except Exception:
+                                    pass
+                            _sinks.append(_notify_mod.CallableSink(_to_phone, "dashboard"))
+                        _notify_mod.configure_app_queue(BASE_DIR / "memory" / "notify.sqlite", _sinks)
+                        _notify_mod.start_drain_thread()
+                        startup_status.record("notifications", startup_status.OK)
+                    except Exception as _nq_err:
+                        startup_status.record_exception("notifications", _nq_err)
                     try:  # goal delegation: verified outcomes (core/goal_runner.py)
                         from core import goal_runner
                         from core import gemini as _gr_gem
@@ -3472,6 +3501,8 @@ def _shutdown_subsystems(jarvis) -> None:
     try:
         from core.goal_runner import shutdown as _gr_shutdown
         steps.append(("goal_runner", lambda: _gr_shutdown(3.0)))
+        from core.notify import stop_drain_thread as _stop_notify
+        steps.append(("notifications", lambda: _stop_notify(2.0)))
         from core.scheduler import get_scheduler as _get_sched
         steps.append(("scheduler", lambda: _get_sched() and _get_sched().stop_background(3.0)))
     except Exception as e:

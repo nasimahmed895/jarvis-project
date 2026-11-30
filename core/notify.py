@@ -283,3 +283,97 @@ def _try_sinks(sinks: list[Notifier], payload: dict) -> _SinkOutcome:
         except Exception as e:
             return _SinkOutcome(False, f"{s.name}: {type(e).__name__}: {str(e)[:160]}")
     return _SinkOutcome(True, None)
+
+
+# ── App-wide durable notifications (Phase 1 / P1.9) ─────────────────────────
+#
+# Goal outcomes, task failures and "approval needed" used to be a direct
+# ui.write_log() call: lost if the HUD was not up, never reaching the phone.
+# publish() persists them in a NotifyQueue (dedup key = delivered once) and a
+# drain thread delivers them to every registered sink (HUD log, dashboard).
+
+class CallableSink:
+    """Wrap `fn(text)` as a sink; raising marks the attempt failed (retried)."""
+
+    def __init__(self, fn: Callable[[str], Any], name: str = "callable"):
+        self._fn, self.name = fn, name
+
+    def send(self, payload: dict) -> None:
+        self._fn(str(payload.get("text") or ""))
+
+
+_app_queue: "NotifyQueue | None" = None
+_app_lock = threading.Lock()
+_drain_thread: "threading.Thread | None" = None
+_drain_stop = threading.Event()
+
+
+def configure_app_queue(db_path: Path | str, sinks: list | None = None) -> "NotifyQueue":
+    """THE app queue (idempotent: a Live reconnect reuses it; sinks are
+    replaced so they point at the current session's objects)."""
+    global _app_queue
+    with _app_lock:
+        if _app_queue is None:
+            _app_queue = NotifyQueue(db_path)
+        q = _app_queue
+    q.clear_sinks()
+    for s in sinks or []:
+        q.register_sink(s)
+    return q
+
+
+def app_queue() -> "NotifyQueue | None":
+    return _app_queue
+
+
+def publish(text: str, *, kind: str = "info", dedup_key: str | None = None,
+            fallback: Callable[[str], Any] | None = None) -> bool:
+    """Durably queue a user-facing notification. Without an app queue, call
+    `fallback(text)` (old behaviour). Returns True when queued."""
+    q = _app_queue
+    if q is None:
+        if fallback is not None:
+            try:
+                fallback(text)
+            except Exception:
+                pass
+        return False
+    q.enqueue({"kind": kind, "text": text, "at": time.time()}, dedup_key=dedup_key)
+    return True
+
+
+def start_drain_thread(interval_s: float = 2.0) -> bool:
+    """One drain loop per process. Idempotent."""
+    global _drain_thread
+    with _app_lock:
+        if _drain_thread is not None and _drain_thread.is_alive():
+            return False
+        _drain_stop.clear()
+
+        def loop():
+            while not _drain_stop.is_set():
+                q = _app_queue
+                if q is not None:
+                    try:
+                        q.drain()
+                    except Exception as e:  # never kill the loop
+                        _log.error("notify drain failed: %s", type(e).__name__)
+                _drain_stop.wait(interval_s)
+        _drain_thread = threading.Thread(target=loop, daemon=True, name="notify-drain")
+        _drain_thread.start()
+        return True
+
+
+def stop_drain_thread(timeout: float = 3.0) -> None:
+    _drain_stop.set()
+    t = _drain_thread
+    if t is not None:
+        t.join(timeout)
+
+
+def reset_app_queue() -> None:
+    """Tests only."""
+    global _app_queue
+    stop_drain_thread(1.0)
+    with _app_lock:
+        _app_queue = None

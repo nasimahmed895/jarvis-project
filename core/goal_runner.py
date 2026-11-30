@@ -342,14 +342,28 @@ class GoalRunner:
         return True
 
     def _announce(self, run: GoalRun) -> None:
-        if self._notify is None:
+        try:
+            from core import notify as _nt
+            durable = _nt.app_queue() is not None
+        except Exception:
+            durable = False
+        if self._notify is None and not durable:
             return
         label = _verification.LABELS.get(_verification.effective_status(run), "ATTEMPTED")
         unresolved = [c.id for c in run.criteria if c.required
                       and not _goals.is_verified(run.results.get(c.id))]
         tail = f" (unproven: {', '.join(unresolved)})" if unresolved else ""
+        text = f"Goal #{run.id} {label}: {_clip(run.goal, 80)}{tail}"
         try:
-            self._notify(f"Goal #{run.id} {label}: {_clip(run.goal, 80)}{tail}")
+            from core import notify as _nt
+            if _nt.app_queue() is not None:
+                # Durable, delivered once (HUD + dashboard), survives restarts.
+                _nt.publish(text, kind="goal", dedup_key=f"goal:{run.id}:{run.status}")
+                return
+        except Exception as exc:
+            _log.error("goal notify (durable) failed: %s", exc)
+        try:
+            self._notify(text)
         except Exception as exc:
             _log.error("goal notify failed: %s", exc)
 

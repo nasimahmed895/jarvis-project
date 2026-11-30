@@ -305,7 +305,13 @@ class TaskWorker:
                 except Exception as e:  # defensive
                     print(f"[Worker] step {sid} dispatch lost: {e}")
 
-        free = _MAX_INFLIGHT - len(self._inflight)
+        # P1.8: the cap shrinks under CPU/RAM pressure (8 GB target); the
+        # open gate used in tests always answers _MAX_INFLIGHT.
+        try:
+            cap = int(self._gate.suggested_inflight(_MAX_INFLIGHT))
+        except Exception:
+            cap = _MAX_INFLIGHT
+        free = max(1, min(cap, _MAX_INFLIGHT)) - len(self._inflight)
         if free <= 0:
             return
         # Resource gate — pause new dequeues under heavy load. In-flight
@@ -501,7 +507,8 @@ class TaskWorker:
         _journal.write("step_awaiting_user", task_id=step["task_id"],
                        step_id=sid, tool=step["tool"], verb=step["verb"],
                        approval_id=approval_id)
-        self._notify(f"SYS: ⏸ {step['verb']} — waiting for your approval")
+        self._publish(f"SYS: ⏸ {step['verb']} — waiting for your approval",
+                      kind="approval", key=f"await:{sid}:{dispatched_at:.0f}")
         # The user may already have answered before we linked the step.
         early = self._outcomes.pop(approval_id, None) if approval_id else None
         if early is not None:
@@ -573,6 +580,17 @@ class TaskWorker:
             reason = outcome.get("reason") or (
                 "user denied" if status == "denied" else "approval expired")
             self.resolve_awaiting(step_id, False, None, reason=reason)
+
+    def _publish(self, text: str, *, kind: str, key: str) -> None:
+        """P1.9: durable when the app queue exists (HUD + dashboard, once),
+        otherwise the session notify callback as before."""
+        try:
+            from core import notify as _nt
+            if _nt.publish(text, kind=kind, dedup_key=key, fallback=None):
+                return
+        except Exception:
+            pass
+        self._notify(text)
 
     def _fail_refused(self, step: dict, value) -> None:
         """Terminal failure for a refused step: no verify, no repair, no
@@ -829,7 +847,8 @@ class TaskWorker:
             _tasks.set_task_status(task_id, "failed")
             t = _tasks.get_task(task_id)
             if t:
-                self._notify(f"SYS: Task #{task_id} failed — {t['goal'][:60]}")
+                self._publish(f"SYS: Task #{task_id} failed — {t['goal'][:60]}",
+                              kind="task", key=f"task-failed:{task_id}")
                 self._enqueue_terminal(task_id, "failed", t["goal"])
         elif "cancelled" in statuses:
             # Some steps ran, the rest were cancelled: the task did NOT finish.
