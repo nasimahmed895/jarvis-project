@@ -25,7 +25,7 @@ def _load_key_fn(api_path):
     keep = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))
             and n.name in ("MissingAPIKeyError", "_get_api_key")]
     assert len(keep) == 2
-    ns = {"os": os, "API_CONFIG_PATH": api_path}
+    ns = {"os": os, "json": json, "API_CONFIG_PATH": api_path}
     exec(compile(ast.Module(body=keep, type_ignores=[]), "main.py", "exec"), ns)
     return ns["_get_api_key"], ns["MissingAPIKeyError"]
 
@@ -38,6 +38,7 @@ def keyenv(tmp_path, monkeypatch):
     monkeypatch.setattr(gemini, "_cached_key", None)
     from core import secrets as sec
     monkeypatch.setattr(sec, "get_api_key", lambda name: "")
+    monkeypatch.setattr(sec, "keychain_get", lambda name: None)   # never the real keychain
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     return f
 
@@ -60,6 +61,7 @@ def test_env_var_wins_and_keychain_is_used(keyenv, monkeypatch):
     fn, _ = _load_key_fn(keyenv)
     from core import secrets as sec
     monkeypatch.setattr(sec, "get_api_key", lambda name: "AIzaKEYCHAIN")
+    monkeypatch.setattr(sec, "keychain_get", lambda name: "AIzaKEYCHAIN")
     assert fn() == "AIzaKEYCHAIN"              # keychain-only install now works
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaENV")
     assert fn() == "AIzaENV"

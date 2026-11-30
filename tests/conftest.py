@@ -89,3 +89,28 @@ def _isolate_killswitch_flag(tmp_path, monkeypatch):
         killswitch.reset()
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _isolate_os_keychain(monkeypatch):
+    """Phase 3 / P3-01: secrets now live in the OS keychain. No test may read
+    or write the owner's real login keychain - every test gets an empty
+    in-memory one (tests that need specific behaviour patch over it)."""
+    store: dict = {}
+
+    class _MemKeyring:
+        def get_password(self, svc, k):
+            return store.get((svc, k))
+
+        def set_password(self, svc, k, v):
+            store[(svc, k)] = v
+
+        def delete_password(self, svc, k):
+            store.pop((svc, k), None)
+    try:
+        from core import secrets
+        kr = _MemKeyring()
+        monkeypatch.setattr(secrets, "_try_keyring", lambda: kr)
+    except Exception:
+        pass
+    yield
