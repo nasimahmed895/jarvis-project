@@ -679,7 +679,8 @@ class DashboardServer:
         self._tokens                      = _TokenStore(TOKEN_TTL_SECS)
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._ws_tokens: dict             = {}   # WebSocket → auth token (revocation closes it)
-        self._dl_tickets: dict            = {}   # ticket → (filename, expires_at) single use (P3-02)
+        self._dl_tickets: dict            = {}   # ticket → (filename, expires_at, issuing token)
+        self._preauth_sockets: int        = 0    # sockets waiting for their auth message
         self._remote_enabled              = False
         self._bind_host                   = LOOPBACK_HOST
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
@@ -756,8 +757,11 @@ class DashboardServer:
         return tok
 
     def _forget_tokens(self, toks) -> None:
+        dead = set(toks)
         for t in toks:
             self._token_keys.pop(t, None)
+        for tk in [k for k, v in self._dl_tickets.items() if v[2] in dead]:
+            self._dl_tickets.pop(tk, None)
         live = set(self._token_keys.values())
         for sk in [k for k in self._aes_cache if k not in live]:
             self._aes_cache.pop(sk, None)
@@ -912,11 +916,18 @@ class DashboardServer:
                 await websocket.accept()
                 await websocket.close(code=4001)
                 return None
+            if self._preauth_sockets >= 8:           # review L3: bounded handshakes
+                await websocket.accept()
+                await websocket.close(code=4001)
+                return None
             await websocket.accept()
+            self._preauth_sockets += 1
             try:
-                first = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+                first = await asyncio.wait_for(websocket.receive_json(), timeout=2.0)
             except Exception:
                 first = None
+            finally:
+                self._preauth_sockets -= 1
             tok = str((first or {}).get("token") or "").strip() if isinstance(first, dict) \
                 and first.get("type") == "auth" else ""
             if not tok or tok not in self._tokens:
@@ -1919,17 +1930,23 @@ class DashboardServer:
             if not safe:
                 return JSONResponse({"error": "Bad request"}, status_code=400)
             now = time.time()
-            for t in [t for t, (_, exp) in self._dl_tickets.items() if exp <= now]:
+            for t in [t for t, v in self._dl_tickets.items() if v[1] <= now]:
                 self._dl_tickets.pop(t, None)
+            if len(self._dl_tickets) >= 256:          # review L2: bounded
+                return JSONResponse({"error": "Too many pending downloads"}, status_code=429)
+            tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
             ticket = secrets.token_urlsafe(24)
-            self._dl_tickets[ticket] = (safe, now + 60)
+            self._dl_tickets[ticket] = (safe, now + 60, tok)
             return JSONResponse({"ok": True, "ticket": ticket})
 
         @app.get("/uploads/{filename}")
         async def download_file(filename: str, ticket: str = ""):
             safe = re.sub(r'[/\\]', '', filename)
             entry = self._dl_tickets.pop(ticket.strip(), None) if ticket else None   # single use
-            if entry is None or entry[0] != safe or entry[1] <= time.time():
+            # Bound to the issuing session: a logged-out / revoked session's
+            # tickets die with it (review L2).
+            if (entry is None or entry[0] != safe or entry[1] <= time.time()
+                    or entry[2] not in self._tokens):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             path = self._uploads_dir / safe
             if not path.exists() or not path.is_file():

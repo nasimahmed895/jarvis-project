@@ -29,9 +29,13 @@ from datetime import datetime
 from core import gemini
 
 def _get_api_key() -> str:
-    config_path = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
-    with open(config_path, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    """Gemini key via the single resolver (env -> keychain -> config);
+    Phase 3 review L6 - file-only readers broke keychain installs."""
+    from core.secrets import resolve_gemini_key
+    key = resolve_gemini_key()
+    if not key:
+        raise RuntimeError("No Gemini API key is configured.")
+    return key
 
 
 def _gemini_client(tier: str = gemini.SMART):

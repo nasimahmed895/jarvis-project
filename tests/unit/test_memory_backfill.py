@@ -35,7 +35,9 @@ def test_backfill_indexes_only_missing_entries_with_a_bound(db):
 def test_embedder_seam_failure_keeps_text_only_rows(db):
     vectors.set_embedder(lambda t: (_ for _ in ()).throw(RuntimeError("offline")))
     rid = vectors.add("memory", "x: y", source_id="x/y")
-    assert rid > 0 and vectors.has("memory", "x/y")
+    # stored text-only for substring search, but NOT counted as indexed, so
+    # the backfill embeds it on a later pass (Phase 3 review M1)
+    assert rid > 0 and not vectors.has("memory", "x/y")
 
 
 def test_backfill_is_registered_as_maintenance():

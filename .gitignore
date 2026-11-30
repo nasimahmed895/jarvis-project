@@ -70,3 +70,7 @@ screenshots/
 # Personal event journal (never commit)
 memory/journal/
 config/.memory_key
+
+# Phase 3: crash leftovers of atomic config writes
+config/*.tmp
+config/.*.tmp

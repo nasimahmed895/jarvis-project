@@ -408,6 +408,8 @@ class Scheduler:
         if _killswitch_active():
             return 0
         for item in self._maintenance:
+            if _killswitch_active():           # review L4: re-check between items
+                break
             fn, every, last = item
             if now - last < every:
                 continue

@@ -147,7 +147,12 @@ def _write_lessons(lessons: list[str], log=print) -> None:
     merged = existing
     new_lines: list[str] = []
     for ls in lessons:
+        # Review L5: lessons are distilled from a journal that contains tool
+        # OUTPUT (web pages, emails...). Mark them as unverified notes, never
+        # instructions, so injected text cannot become a trusted "lesson".
         text = str(ls).strip()
+        if text and not text.startswith("[unverified auto-lesson]"):
+            text = f"[unverified auto-lesson] {text}"
         if not text:
             continue
         line = f"• {text}"

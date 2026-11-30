@@ -39,9 +39,13 @@ def _get_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 def _get_api_key() -> str:
-    path = _get_base_dir() / "config" / "api_keys.json"
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    """Gemini key via the single resolver (env -> keychain -> config);
+    Phase 3 review L6 - file-only readers broke keychain installs."""
+    from core.secrets import resolve_gemini_key
+    key = resolve_gemini_key()
+    if not key:
+        raise RuntimeError("No Gemini API key is configured.")
+    return key
 
 def _get_macos_wifi_interface() -> str:
     try:

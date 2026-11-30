@@ -3162,6 +3162,14 @@ class JarvisLive(DispatchMixin):
                         self._worker.add_terminal_listener(_gr.on_task_terminal)
                         _gr.start_reconcile()   # single-flight: never a second sweep thread
                         startup_status.record("goal_runner", startup_status.OK)
+                        # Review M2: say which vendors may receive planner prompts.
+                        try:
+                            from core import llm_seam as _seam
+                            if _seam.router_enabled():
+                                self.ui.write_log("SYS: Planner prompts may be sent to: "
+                                                  + ", ".join(_seam.router_vendors() or ["(configured providers)"]))
+                        except Exception:
+                            pass
                         # Scheduler (P1.2): ONE per process, on its own thread,
                         # started once the goal runner exists; a fired
                         # schedule is delegated as a goal. Reconnects reuse it.
@@ -3433,6 +3441,11 @@ def _shutdown_subsystems(jarvis) -> None:
 
 def main():
     init_logging()                 # file log (logs/jarvis.log) from the first line
+    try:                           # installs from before Phase 3 have a 0644 config (review M3)
+        from core.secrets import harden_config_permissions
+        harden_config_permissions()
+    except Exception:
+        pass
     try:                           # before actions/MCP spawn anything (C4)
         from core import input_guard as _ig_early
         _ig_early.install()

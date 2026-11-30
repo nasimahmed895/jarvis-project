@@ -52,12 +52,18 @@ def test_missing_config_file_means_gemini_with_a_single_provider(monkeypatch, tm
     assert isinstance(llm_seam.get_backend(), llm_seam.GeminiBackend)
 
 
-def test_automatic_router_when_two_providers_have_keys(monkeypatch, tmp_path):
+def test_automatic_router_needs_a_deliberately_stored_second_key(monkeypatch, tmp_path):
+    from core.providers import runtime
     monkeypatch.setattr("core.providers.config.DEFAULT_CONFIG_PATH", tmp_path / "nope.json")
     monkeypatch.setenv("GEMINI_API_KEY", "g")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")          # merely exported: NOT consent
+    monkeypatch.setattr(runtime, "_keychain_only", lambda entry: None)
+    assert llm_seam.router_enabled() is False and llm_seam.router_vendors() == ["gemini"]
+    monkeypatch.setattr(runtime, "_keychain_only",
+                        lambda entry: "k" if entry == "anthropic_api_key" else None)
     monkeypatch.setattr(llm_seam, "_router_backend", None)
     assert llm_seam.router_enabled() is True
+    assert llm_seam.router_vendors() == ["gemini", "anthropic"]
     _flag(monkeypatch, False)                               # explicit owner choice wins
     assert llm_seam.router_enabled() is False
 

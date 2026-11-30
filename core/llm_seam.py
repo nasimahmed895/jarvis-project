@@ -155,20 +155,31 @@ def set_backend(backend: Optional[Backend]) -> None:
     _override = backend
 
 
-def _keyed_provider_count() -> int:
+def router_vendors() -> list:
+    """Vendors the AUTOMATIC router may send planner/goal prompts to. Second
+    providers count only when the owner deliberately stored their key in the
+    keychain (scripts/set_provider_key.py) - an OPENAI/ANTHROPIC key that is
+    merely exported in the shell for other work does not opt the owner in
+    (Phase 3 review M2)."""
+    out = []
+    try:
+        from core import secrets as _sec
+        if _sec.resolve_gemini_key():
+            out.append("gemini")
+    except Exception:
+        pass
     try:
         from core.providers import runtime as _rt
-        env = _rt._env_fn or _rt.app_env(None)
+        for name, entry in (("anthropic", "anthropic_api_key"), ("openai", "openai_api_key")):
+            if _rt._keychain_only(entry):
+                out.append(name)
     except Exception:
-        return 0
-    n = 0
-    for var in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
-        try:
-            if (env(var) or "").strip():
-                n += 1
-        except Exception:
-            pass
-    return n
+        pass
+    return out
+
+
+def _keyed_provider_count() -> int:
+    return len(router_vendors())
 
 
 def router_enabled() -> bool:

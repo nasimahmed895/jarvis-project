@@ -21,6 +21,7 @@ from __future__ import annotations
 import array
 import json
 import math
+import os
 import sqlite3
 import threading
 import time
@@ -53,6 +54,12 @@ def connect(db_path: Path | str) -> None:
         _DB = sqlite3.connect(str(db_path), check_same_thread=False)
         _DB.row_factory = sqlite3.Row
         _DB.execute("PRAGMA journal_mode=WAL")
+        # Memory text lives here in clear: owner-only (Phase 3 review M1).
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.chmod(str(db_path) + suffix, 0o600)
+            except OSError:
+                pass
         _DB_PATH = Path(db_path)
         _init_schema()
 
@@ -218,7 +225,8 @@ def search(query: str, top_k: int = 5,
 def has(source: str, source_id: str) -> bool:
     assert _DB is not None, "vectors.connect() not called"
     with _LOCK:
-        return _DB.execute("SELECT 1 FROM vectors WHERE source=? AND source_id=? LIMIT 1",
+        return _DB.execute("SELECT 1 FROM vectors WHERE source=? AND source_id=? "
+                           "AND vec IS NOT NULL LIMIT 1",
                            (source, source_id)).fetchone() is not None
 
 
@@ -242,12 +250,31 @@ def backfill_from_memory(memory: dict, *, limit: int = 50) -> dict:
                 todo.append((sid, f"{cat}/{key}: {v}"))
     done = 0
     for sid, text in todo[:max(0, int(limit))]:
+        if _killswitch_on():                   # review L4: stop mid-pass
+            break
+        vec = _embed(text)
+        if not vec or len(vec) != _EMBED_DIM:
+            continue                            # no text-only row: retried next pass
         try:
-            add("memory", text, source_id=sid)
+            with _LOCK:
+                _DB.execute("DELETE FROM vectors WHERE source='memory' AND source_id=? "
+                            "AND vec IS NULL", (sid,))
+                _DB.execute("INSERT INTO vectors(source, source_id, text, vec, dim, created_at) "
+                            "VALUES(?, ?, ?, ?, ?, ?)",
+                            ("memory", sid, text, _pack(vec), len(vec), time.time()))
+                _DB.commit()
             done += 1
         except Exception:
             break
     return {"indexed": done, "remaining": max(0, len(todo) - done)}
+
+
+def _killswitch_on() -> bool:
+    try:
+        from core import killswitch
+        return bool(killswitch.is_active())
+    except Exception:
+        return True                             # fail closed for background work
 
 
 def count() -> int:

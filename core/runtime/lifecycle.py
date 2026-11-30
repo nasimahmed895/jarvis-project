@@ -25,24 +25,18 @@ def get_live_api_key(config_path) -> str:
     a bare FileNotFoundError/KeyError that the run loop retried every 3 s
     forever with nothing on screen, and a key stored only in the keychain was
     ignored. No placeholder is ever substituted."""
-    env = os.environ.get("GEMINI_API_KEY", "").strip()
-    if env:
-        return env
-    # P3-01: the setup screen now writes the Keychain (and deletes a stale
-    # keychain copy when it has to fall back to the file), so the keychain
-    # is current; the 0600 file is the fallback / legacy location.
+    # One resolver for every path (Phase 3 review L6): env -> keychain -> file.
     try:
         from core import secrets as _sec
-        key = (_sec.keychain_get("gemini_api_key") or "").strip()
+        key = _sec.resolve_gemini_key(config_path)
     except Exception:
         key = ""
-    if key:
-        return key
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            key = str(json.load(f).get("gemini_api_key") or "").strip()
-    except Exception:
-        key = ""
+    if not key:
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                key = str(json.load(f).get("gemini_api_key") or "").strip()
+        except Exception:
+            key = ""
     if key:
         return key
     raise MissingAPIKeyError(

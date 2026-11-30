@@ -114,3 +114,28 @@ def _isolate_os_keychain(monkeypatch):
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_owner_config(tmp_path_factory, monkeypatch):
+    """Phase 3: the key resolver reads config/api_keys.json. No test may read
+    the owner's REAL config (a failing assertion once printed a real key):
+    every test sees an empty, non-existent config path unless it sets its own."""
+    fake = tmp_path_factory.mktemp("owner_config") / "api_keys.json"
+    try:
+        from core import secrets
+        monkeypatch.setattr(secrets, "CONFIG_PATH", fake)
+    except Exception:
+        pass
+    try:
+        from core import gemini
+        monkeypatch.setattr(gemini, "_KEY_FILE", fake, raising=False)
+        monkeypatch.setattr(gemini, "_cached_key", None, raising=False)
+    except Exception:
+        pass
+    try:
+        import memory.config_manager as cm
+        monkeypatch.setattr(cm, "CONFIG_FILE", fake, raising=False)
+    except Exception:
+        pass
+    yield

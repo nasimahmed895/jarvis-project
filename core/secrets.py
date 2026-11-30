@@ -261,19 +261,63 @@ def store_secret(name: str, value: str) -> str:
 
 
 def write_config_secure(data: dict, path: Path | None = None) -> None:
-    """Write the config JSON readable by the owner only (0600 from creation)."""
+    """Write the config JSON readable by the owner only. A fresh temp file is
+    created with mkstemp (O_EXCL, 0600; never follows a planted symlink or
+    reuses a leftover .tmp), fsynced, then atomically replaces the target
+    (Phase 3 review L1)."""
     import json as _json
+    import tempfile as _tf
     p = Path(path or CONFIG_PATH)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(_json.dumps(data, indent=4))
-    os.replace(tmp, p)
+    fd, tmp = _tf.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=str(p.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(_json.dumps(data, indent=4))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     try:
         os.chmod(p, 0o600)
     except OSError:
         pass
+
+
+def harden_config_permissions(path: Path | None = None) -> bool:
+    """Make an existing config file owner-only (installs from before P3-01
+    are 0644). Returns True when the mode was changed."""
+    p = Path(path or CONFIG_PATH)
+    try:
+        if p.exists() and (os.stat(p).st_mode & 0o077):
+            os.chmod(p, 0o600)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def resolve_gemini_key(config_path: Path | None = None) -> str:
+    """THE Gemini key resolver (Phase 3 review L6): env -> keychain -> 0600
+    config file (`config_path`, default CONFIG_PATH). Every caller uses this
+    order; '' when none. Never logs the value."""
+    v = os.environ.get("GEMINI_API_KEY", "").strip()
+    if v:
+        return v
+    v = keychain_get("gemini_api_key")
+    if v:
+        return v
+    try:
+        import json as _json
+        p = Path(config_path) if config_path is not None else CONFIG_PATH
+        return str(_json.loads(p.read_text(encoding="utf-8")).get("gemini_api_key") or "").strip()
+    except Exception:
+        return ""
 
 
 def save_config_with_secrets(data: dict, path: Path | None = None) -> dict:
