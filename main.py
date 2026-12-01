@@ -745,6 +745,7 @@ class JarvisLive(DispatchMixin):
         self._briefing_sent    = False          # morning briefing fires once per process
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
+        self._held_reports: list[str] = []   # task reports waiting for a live session
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
         # Most recent emotional reading from the user's last utterance — set by
@@ -1067,6 +1068,56 @@ class JarvisLive(DispatchMixin):
             asyncio.run_coroutine_threadsafe(_say(), loop)
         except Exception as e:
             print(f"[PluginSay] {e}")
+
+    def _task_report_text(self, task_id: int, status: str) -> str | None:
+        """Facts-only summary of a finished background task for the voice model.
+        Built from the task store, never from what the model remembers."""
+        import re as _re
+        t = agent_tasks.get_task(task_id)
+        if not t:
+            return None
+        lines, paths = [], []
+        for st in agent_tasks.task_steps(task_id):
+            row = f"- {st['verb']}: {st['status'].upper()}"
+            if st["status"] == "failed":
+                row += f" ({str(st.get('error') or st.get('result') or '')[:160]})"
+            elif st["status"] == "cancelled":
+                row += " (not run because an earlier step failed)"
+            lines.append(row)
+            for m in _re.findall(r"(/[^\s\"']+\.(?:pdf|md|docx|txt|csv|xlsx|png))", str(st.get("result") or "")):
+                if m not in paths:
+                    paths.append(m)
+        head = {"done": "FINISHED SUCCESSFULLY", "failed": "FAILED",
+                "cancelled": "WAS CANCELLED"}.get(status, status.upper())
+        out = (f"[TASK REPORT] Background task #{task_id} ({t['goal'][:100]}) {head}.\n"
+               + "\n".join(lines))
+        if paths:
+            out += "\nFiles actually written: " + "; ".join(paths[:4])
+        out += ("\nTell the user NOW, unprompted, in the language of the conversation, "
+                "in at most three short sentences: the outcome, where the file is (if any), "
+                "and for any FAILED step exactly what went wrong and what you will do next "
+                "(or offer to retry). State only what is listed above - never claim a file "
+                "or result that is not listed. If it succeeded, offer to open the file.")
+        return out
+
+    def _announce_task_terminal(self, task_id: int, status: str) -> None:
+        """Worker terminal listener: the user hears about every finished task
+        without having to ask. Held and replayed if the voice session is down."""
+        try:
+            text = self._task_report_text(task_id, status)
+            if not text:
+                return
+            if not self.session or not getattr(self, "_loop", None):
+                self._held_reports.append(text)
+                return
+            self.plugin_say(text)
+        except Exception as e:
+            print(f"[JARVIS] task announce failed: {e}")
+
+    def _flush_held_reports(self) -> None:
+        held, self._held_reports = self._held_reports, []
+        for text in held:
+            self.plugin_say(text)
 
     def _on_confirmation_resolved(self, title: str, accepted: bool) -> None:
         decision = "confirmed" if accepted else "cancelled"
@@ -3174,6 +3225,10 @@ class JarvisLive(DispatchMixin):
                         declarations=self._all_declarations,
                         resource_gate=_rgate,
                     )
+                    # Tell the user when background work ends, unprompted.
+                    self._worker.add_terminal_listener(self._announce_task_terminal)
+                    if self._held_reports:
+                        self._loop.call_later(4.0, self._flush_held_reports)
                     # P1.9: durable notifications (goal outcomes, failures,
                     # approvals needed) -> HUD log + phone dashboard, once.
                     try:

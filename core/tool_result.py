@@ -83,3 +83,25 @@ def has_side_effects(tool: str, args: Optional[dict] = None) -> bool:
         return c.level >= 2
     except Exception:
         return True
+
+
+# ------------------------------------------------ untyped failure detection
+import re as _re
+
+_FAIL_RE = _re.compile(
+    r"(^\s*(error|failed|failure|cannot|can't|could not|unable to|invalid|refused|no content supplied)\b)"
+    r"|(\b(is|are) required\b)|(\bnot found\b)|(\bnot installed\b)|(\bpermission denied\b)"
+    r"|(\bno web results\b)|(\bwas not created\b)", _re.I)
+
+
+def looks_failed(result: Any) -> bool:
+    """Heuristic for tools that report failure as plain text. Used by the
+    worker ONLY for steps that declare no verifier, so a short error sentence
+    can no longer be recorded as a successful step. Long outputs are never
+    judged: a document that merely mentions "not found" is not a failure."""
+    if not isinstance(result, str):
+        return False
+    head = result.strip()
+    if not head or len(head) > 300:
+        return False
+    return bool(_FAIL_RE.search(head))

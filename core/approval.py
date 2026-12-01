@@ -126,7 +126,13 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
     "schedule": {
         1: frozenset({"list", "history"}),
     },
-    "agent": {1: frozenset({"status", "list"})},
+    "agent": {1: frozenset({"status", "list", "result"})},
+    # Reading / listing local files changes nothing. Destructive verbs keep
+    # their LVL3 level (the verb table takes precedence over _LVL3_IRREVERSIBLE).
+    "file_controller": {
+        1: frozenset({"list", "read", "find", "largest", "disk_usage", "info"}),
+        3: frozenset({"delete", "move_to_trash"}),
+    },
     "goal": {
         1: frozenset({"status", "report", "list"}),
         # LVL2: delegate (starts a plan; the plan's own gated steps are

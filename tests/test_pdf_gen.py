@@ -58,9 +58,18 @@ class PdfGenAdapterTests(unittest.TestCase):
         r = pdf_gen._tool_entry({"content": "   ", "dst_path": "/tmp/x.pdf"})
         self.assertIn("No content", r)
 
-    def test_tool_entry_requires_dst_when_inline(self):
-        r = pdf_gen._tool_entry({"content": "body"})
-        self.assertIn("dst_path", r)
+    def test_tool_entry_inline_without_dst_uses_default_location(self):
+        """Used to return "dst_path is required" which the worker recorded as
+        a finished step. Now it picks ~/Documents/JARVIS Reports/ itself."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(Path, "home", classmethod(lambda c: Path(d))):
+                r = pdf_gen._tool_entry({"content": "body", "title": "T"})
+            if pdf_gen._HAS_REPORTLAB:
+                self.assertIn("Wrote", r)
+                self.assertTrue(list((Path(d) / "Documents" / "JARVIS Reports").glob("*.pdf")))
 
 
 if __name__ == "__main__":

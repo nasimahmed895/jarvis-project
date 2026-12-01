@@ -144,7 +144,11 @@ def research(
             seen_urls.add(u)
             sources.append(hit)
     if not sources:
-        return f"research: no web results for {topic!r}."
+        # Typed failure: an empty search is NOT a finished research step.
+        # Downstream steps (write report, make PDF) must not run on nothing.
+        from core import tool_result as _tr
+        return _tr.failed(f"research found no web results for {topic!r} "
+                          f"(search may be blocked or offline); nothing to build a report from.")
 
     # Fetch concurrently-ish: thread pool would help, but keep it simple.
     docs: list[dict] = []

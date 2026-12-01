@@ -441,6 +441,10 @@ class TaskWorker:
                 if _tool_result.is_failure(result):
                     # The tool reported its own failure (typed): not a result.
                     ok, why = False, str(result)[:300]
+                elif not verify and _tool_result.looks_failed(result):
+                    # Untyped error sentence from a tool with no declared
+                    # verifier (e.g. "dst_path is required"): never a success.
+                    ok, why = False, str(result)[:300]
                 else:
                     ok, why = _verify(verify or None, result, tool, args,
                                       pre_url=pre_url)

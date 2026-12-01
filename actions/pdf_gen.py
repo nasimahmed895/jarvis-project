@@ -13,6 +13,8 @@ Output: a PDF at `dst_path` (or auto-generated next to `src_path`).
 """
 from __future__ import annotations
 
+from core import tool_result as _tr
+
 import re
 from pathlib import Path
 from typing import Any
@@ -144,15 +146,36 @@ def _tool_entry(parameters: dict, **_kw: Any) -> str:
     if src_path:
         src = Path(str(src_path)).expanduser()
         if not src.exists():
-            return f"Source not found: {src}"
+            return _tr.failed(f"Source not found: {src}")
         content = src.read_text(encoding="utf-8")
         if not dst_path:
             dst_path = src.with_suffix(".pdf")
     if not content.strip():
-        return "No content supplied."
+        return _tr.failed("No content supplied, so no PDF was created.")
     if not dst_path:
-        return "dst_path is required when content is inline."
-    return generate(content, dst_path, title=title)
+        # Inline content with no destination used to fail ("dst_path is
+        # required") AND be reported as a success by the worker. Pick a
+        # sensible, predictable home instead of making the caller guess.
+        dst_path = _default_dst(title, content)
+    try:
+        out = generate(content, dst_path, title=title)
+    except Exception as e:
+        return _tr.failed(f"PDF could not be written to {dst_path}: {type(e).__name__}: {e}")
+    if out == _INSTALL_HINT:
+        return _tr.failed(out)
+    p = Path(str(dst_path)).expanduser()
+    if not p.exists() or p.stat().st_size == 0:
+        return _tr.failed(f"PDF was not created at {p}.")
+    return out
+
+
+def _default_dst(title: str | None, content: str) -> Path:
+    import re as _re
+    import time as _time
+    base = title or next((l.strip("# ").strip() for l in content.splitlines() if l.strip()), "report")
+    slug = _re.sub(r"[^A-Za-z0-9]+", "_", base).strip("_")[:60] or "report"
+    return (Path.home() / "Documents" / "JARVIS Reports"
+            / f"{_time.strftime('%Y%m%d-%H%M')}_{slug}.pdf")
 
 
 TOOL = {
