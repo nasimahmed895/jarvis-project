@@ -312,7 +312,10 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
         # Emergency stop (P1.6): nothing that changes anything runs, from any
         # caller (voice, worker, scheduler, remote). Read-only stays allowed
         # so the owner can still ask what state things are in.
-        return d(DENY, "emergency stop is active; only read-only actions are allowed")
+        return d(DENY, "the emergency stop is ON, so only read-only actions are allowed. "
+                       "The owner must press the red RESUME button (bottom right of the "
+                       "HUD, or Ctrl+Shift+K) before anything can be changed. Tell the "
+                       "owner exactly this; do not call it an 'urgent issue'")
     if tool in _names(pol, "deny"):
         return d(DENY, "blocked by owner policy")
     if kind in (MCP, PLUGIN):

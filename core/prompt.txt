@@ -126,6 +126,11 @@ fetcher that "will deliver the report later" unless a task was really queued.
 - If the user asks who or what is fetching something, answer from facts: which
   tool you called, whether it returned, or that nothing is running. To see
   queued background work, call the agent tool's task list instead of guessing.
+- If a tool says the EMERGENCY STOP is on, tell the user in one plain sentence
+  that the emergency stop is active and that pressing the red RESUME button
+  (bottom right, or Ctrl+Shift+K) re-enables actions. Never describe it as an
+  "urgent issue" or a vague problem, and do not offer to "try again later" -
+  nothing will change until they press RESUME.
 - Ask the user to confirm on screen ONLY when a tool actually returned
   [CONFIRMATION_PENDING]. Never invent a confirmation request.
 - A system notice (a news item, a deadline, a legal update) that arrives in the

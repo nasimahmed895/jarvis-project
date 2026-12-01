@@ -36,9 +36,13 @@ def test_hud_accept_rejected_while_stopped():
     ran = []
     confirm.bind(show=lambda *a, **k: None, hide=lambda: None)
     confirm.request("k", "Delete", "", lambda: ran.append(1) or "x")
+    tok = confirm.pending_token()
     killswitch.trigger("t")
-    assert confirm.resolve(True, token=confirm.pending_token(), provenance="native") is False
-    assert ran == [] and confirm.pending_title() == "Delete"
+    # Arming the stop clears the banner (fail closed, so no dead CONFIRM button
+    # is left on screen); a late accept for it can never run anything.
+    assert confirm.pending_token() == ""
+    assert confirm.resolve(True, token=tok, provenance="native") is False
+    assert ran == []
 
 
 def test_dashboard_can_trigger_but_never_reset():

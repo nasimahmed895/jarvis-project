@@ -3225,6 +3225,22 @@ class JarvisLive(DispatchMixin):
                         declarations=self._all_declarations,
                         resource_gate=_rgate,
                     )
+                    # A persisted emergency stop silently blocks every action and
+                    # survives restarts: say so out loud instead of leaving the
+                    # owner to find out from a confusing refusal.
+                    try:
+                        from core import killswitch as _ks_now
+                        if _ks_now.is_active():
+                            self.ui.write_log(
+                                "SYS: ⛔ EMERGENCY STOP IS ON (pressed earlier, or left over "
+                                "from a previous session). Actions are blocked until you "
+                                "press ▶ RESUME (bottom right, Ctrl+Shift+K).")
+                            self._loop.call_later(3.0, lambda: self.plugin_say(
+                                "[SYSTEM] The emergency stop is ON, so only read-only requests "
+                                "work. Tell the user in one short sentence that the red RESUME "
+                                "button (bottom right, or Ctrl+Shift+K) turns actions back on."))
+                    except Exception:
+                        pass
                     # Tell the user when background work ends, unprompted.
                     self._worker.add_terminal_listener(self._announce_task_terminal)
                     if self._held_reports:
