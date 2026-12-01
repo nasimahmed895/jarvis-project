@@ -20,10 +20,18 @@ machine is not asked to run three heavy steps while swapping.
 Env:
     JARVIS_CPU_CEILING  — percent above which to pause (default 85)
     JARVIS_RAM_CEILING  — percent above which to pause (default 90)
+    JARVIS_GATE_MAX_DEFER_S — longest the gate may keep work waiting in one
+                          unbroken stretch before it lets ONE tick through
+                          (default 15). Load shedding must slow work down,
+                          never freeze it: a task the user is waiting on
+                          cannot sit pending for minutes behind a busy CPU.
 """
 from __future__ import annotations
 
 import os
+import threading
+import time
+from collections import deque
 from typing import Callable
 
 from core.logging_setup import get_logger
@@ -100,20 +108,38 @@ class ResourceGate:
         self._cpu_fn = cpu_fn or _default_cpu
         self._ram_fn = ram_fn or _default_ram
         self._last_blocked_reason: str | None = None
+        self.max_defer_s = _env_float("JARVIS_GATE_MAX_DEFER_S", 15.0)
+        self._blocked_since: float | None = None
+        self._forced_through = 0
 
     def allow(self) -> bool:
         cpu = self._cpu_fn()
         ram = self._ram_fn()
+        reason: str | None = None
         if cpu > self.cpu_ceiling:
-            self._last_blocked_reason = f"cpu={cpu:.1f}%>{self.cpu_ceiling:.0f}%"
-            _log.info("resource_gate_blocked", extra={"reason": self._last_blocked_reason})
-            return False
-        if ram > self.ram_ceiling:
-            self._last_blocked_reason = f"ram={ram:.1f}%>{self.ram_ceiling:.0f}%"
-            _log.info("resource_gate_blocked", extra={"reason": self._last_blocked_reason})
-            return False
-        self._last_blocked_reason = None
-        return True
+            reason = f"cpu={cpu:.1f}%>{self.cpu_ceiling:.0f}%"
+        elif ram > self.ram_ceiling:
+            reason = f"ram={ram:.1f}%>{self.ram_ceiling:.0f}%"
+        if reason is None:
+            self._last_blocked_reason = None
+            self._blocked_since = None
+            return True
+        now = time.monotonic()
+        if self._blocked_since is None:
+            self._blocked_since = now
+            _log.info("resource_gate_blocked", extra={"reason": reason})
+        elif now - self._blocked_since >= self.max_defer_s:
+            # Starvation guard: deferred long enough. Let exactly one tick
+            # through and restart the window, so a pegged CPU thins the
+            # queue out instead of stopping it.
+            self._blocked_since = now
+            self._forced_through += 1
+            self._last_blocked_reason = None
+            _log.warning("resource_gate_starvation_release",
+                         extra={"reason": reason, "max_defer_s": self.max_defer_s})
+            return True
+        self._last_blocked_reason = reason
+        return False
 
     def snapshot(self) -> dict:
         """Diagnostic view of the current readings; never raises. Does not
@@ -146,10 +172,31 @@ class ResourceGate:
         return self._last_blocked_reason
 
 
+# psutil.cpu_percent(interval=None) measures the time since the PREVIOUS call
+# anywhere in the process. The worker asks for it several times within one
+# tick (suggested_inflight + allow), so each reading covered microseconds and
+# came back as a spiky 0 or 100. Sample at most once per second and average
+# the last few windows, so one busy instant cannot close the gate.
+_CPU_MIN_INTERVAL_S = 1.0
+_CPU_WINDOW = 5
+_cpu_lock = threading.Lock()
+_cpu_samples: deque[float] = deque(maxlen=_CPU_WINDOW)
+_cpu_last_at = 0.0
+
+
 def _default_cpu() -> float:
+    global _cpu_last_at
     try:
         import psutil
-        return float(psutil.cpu_percent(interval=None))
+        with _cpu_lock:
+            now = time.monotonic()
+            if not _cpu_samples or now - _cpu_last_at >= _CPU_MIN_INTERVAL_S:
+                v = float(psutil.cpu_percent(interval=None))
+                # The very first call after start is a meaningless 0.0.
+                if _cpu_last_at or v:
+                    _cpu_samples.append(v)
+                _cpu_last_at = now
+            return sum(_cpu_samples) / len(_cpu_samples) if _cpu_samples else 0.0
     except Exception:
         return 0.0
 

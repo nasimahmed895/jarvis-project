@@ -48,6 +48,9 @@ TIMEOUTS = {
     "game_updater": _LONG, "file_processor": 300.0, "youtube_video": 300.0,
     "browser_flow": 300.0, "ai_site": 300.0, "download": _LONG, "pdf_generate": 180.0,
     "wait_for": _LONG, "send_message": 180.0,
+    # Instant/local lookups: a stall here is a bug, never legitimate work, and
+    # the user is sitting in silence waiting for the answer.
+    "semantic_recall": 15.0, "recall_memory": 10.0, "system_status": 15.0,
 }
 
 

@@ -1476,7 +1476,24 @@ class JarvisLive(DispatchMixin):
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         self._in_tool_call = True
         try:
-            return await self._execute_tool_inner(fc)
+            # Backstop: tools dispatched through _bounded already carry their
+            # own budget; this catches native tools that do not, so no single
+            # tool can ever freeze the Live receive loop (the model waits for
+            # a function_response and nothing else is processed meanwhile).
+            from core import tool_result as _tr
+            limit = _tr.timeout_for(fc.name) + 30.0
+            try:
+                return await asyncio.wait_for(self._execute_tool_inner(fc), timeout=limit)
+            except (asyncio.TimeoutError, TimeoutError):
+                try:
+                    self.ui.write_log(f"ERR: {fc.name} timed out after {limit:.0f}s")
+                    if not self.ui.muted:
+                        self.ui.set_state("LISTENING")
+                except Exception:
+                    pass
+                return types.FunctionResponse(
+                    id=fc.id, name=fc.name,
+                    response={"result": str(_tr.timed_out(fc.name, limit))})
         finally:
             self._in_tool_call = False
 
@@ -1565,11 +1582,21 @@ class JarvisLive(DispatchMixin):
                 if not query:
                     result = "semantic_recall: provide a query."
                 else:
-                    hits = await loop.run_in_executor(
-                        None,
+                    # Bounded: the embedding API can stall, and this call runs
+                    # inside the Live receive loop - an unbounded wait freezes
+                    # the whole conversation (seen: 20 min of silence).
+                    hits = await self._bounded(name, loop.run_in_executor(
+                        _TOOL_POOL,
                         lambda: agent_vectors.search(query, top_k=top_k),
-                    )
-                    if not hits:
+                    ))
+                    if isinstance(hits, str):          # typed FAILED (timeout)
+                        # Degrade to the instant local search rather than
+                        # leaving the user with nothing.
+                        local = search_memory(query, limit=8)
+                        result = (f"{hits}\nLocal keyword search instead:\n{local}"
+                                  if local else str(hits))
+                        hits = None
+                    elif not hits:
                         result = (f"No semantic matches for {query!r}. "
                                   f"Nothing indexed yet, or no overlap.")
                     else:

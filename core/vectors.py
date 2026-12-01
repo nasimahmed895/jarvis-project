@@ -89,6 +89,9 @@ def _init_schema() -> None:
 _embedder = None
 
 
+_EMBED_TIMEOUT_MS = 8000   # per embedding request
+
+
 def set_embedder(fn) -> None:
     global _embedder
     _embedder = fn
@@ -114,7 +117,14 @@ def _embed(text: str) -> list[float] | None:
         key = _api_key()
         if not key:
             return None
-        cl = genai.Client(api_key=key)
+        # Hard HTTP timeout: a stalled embedding call must fail fast so the
+        # caller falls back to substring search instead of hanging a voice turn.
+        try:
+            from google.genai import types as _gt
+            cl = genai.Client(api_key=key,
+                              http_options=_gt.HttpOptions(timeout=_EMBED_TIMEOUT_MS))
+        except Exception:
+            cl = genai.Client(api_key=key)
         resp = cl.models.embed_content(model=_EMBED_MODEL, contents=text)
         # SDK shape has shifted a couple of times — accept several.
         embeds = getattr(resp, "embeddings", None)
