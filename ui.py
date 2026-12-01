@@ -3636,6 +3636,7 @@ class MainWindow(QMainWindow):
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
     _confirm_sig    = pyqtSignal(str, str, str)   # (title, detail, token) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
+    _ks_blocked_sig = pyqtSignal(str)            # emergency stop refused an action
     _ptt_shortcut_sig = pyqtSignal(bool)     # backend thread -> install/remove window PTT chord
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
@@ -3967,6 +3968,7 @@ class MainWindow(QMainWindow):
         self._camera_sig.connect(self._show_camera_frame)
         self._confirm_sig.connect(self._show_confirm_banner)
         self._confirm_hide_sig.connect(self._hide_confirm_banner)
+        self._ks_blocked_sig.connect(self._on_killswitch_blocked)
         self._ptt_shortcut_sig.connect(self._apply_ptt_shortcut)
         self._cam_stream_sig.connect(self._on_cam_stream)
         self._cam_frame_sig.connect(self._on_cam_frame)
@@ -7959,6 +7961,28 @@ class MainWindow(QMainWindow):
             f"color: {'#ffffff' if on else C.ACC}; border: 1px solid {C.ACC}; "
             f"border-radius: 3px; padding: 0 6px; }}")
 
+    def _on_killswitch_blocked(self, what: str):
+        """The emergency stop just refused something the owner asked for.
+        Say so on screen and offer RESUME right here - the owner's own click
+        on this dialog is what clears it (JARVIS can never resume itself)."""
+        try:
+            from core import killswitch
+            if not killswitch.is_active():
+                return
+        except Exception:
+            return
+        self._style_killswitch_btn()
+        self._log.append_log(
+            f"SYS: ⛔ EMERGENCY STOP is ON — blocked: {what or 'action'}. "
+            f"Press ▶ RESUME (bottom right, Ctrl+Shift+K) to allow actions again.")
+        if getattr(self, "_ks_prompt_open", False):
+            return
+        self._ks_prompt_open = True
+        try:
+            self._toggle_killswitch()        # active -> shows the Resume Yes/No dialog
+        finally:
+            self._ks_prompt_open = False
+
     def _toggle_killswitch(self):
         try:
             from core import killswitch
@@ -8352,6 +8376,10 @@ class JarvisUI:
     def hide_confirm(self) -> None:
         """Thread-safe: take the gate down."""
         self._win._confirm_hide_sig.emit()
+
+    def killswitch_blocked(self, what: str = "") -> None:
+        """Thread-safe: the emergency stop refused an action; offer RESUME."""
+        self._win._ks_blocked_sig.emit(str(what or "")[:80])
 
     @property
     def get_plugins(self):

@@ -3230,7 +3230,9 @@ class JarvisLive(DispatchMixin):
                     # owner to find out from a confusing refusal.
                     try:
                         from core import killswitch as _ks_now
+                        _ks_now.on_blocked(self.ui.killswitch_blocked)
                         if _ks_now.is_active():
+                            self.ui.killswitch_blocked("startup: stop left on from earlier")
                             self.ui.write_log(
                                 "SYS: ⛔ EMERGENCY STOP IS ON (pressed earlier, or left over "
                                 "from a previous session). Actions are blocked until you "

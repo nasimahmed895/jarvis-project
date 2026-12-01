@@ -442,6 +442,12 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
     if dec.action in (ALLOW, DELEGATE):
         return True, None
     if dec.action == DENY:
+        if _killswitch_active():
+            try:
+                from core import killswitch as _ks
+                _ks.notify_blocked(dec.key)
+            except Exception:
+                pass
         return False, refusal_text(dec)
 
     # ASK: park behind the HUD, bound to these exact arguments.

@@ -158,7 +158,43 @@ def on_trigger(cb: Callable[[str], None]) -> None:
             _listeners.append(cb)
 
 
+# Owner-facing "you tried to do something but the stop is on" signal. The HUD
+# listens and offers RESUME itself, because the voice model cannot be relied on
+# to relay it (it said "efforts are ongoing" instead). Rate-limited so a burst
+# of refused calls raises one prompt.
+_blocked_listeners: list[Callable[[str], None]] = []
+_BLOCKED_NOTIFY_GAP_S = 20.0
+_last_blocked_notify = 0.0
+
+
+def on_blocked(cb: Callable[[str], None]) -> None:
+    with _state_lock:
+        if cb not in _blocked_listeners:
+            _blocked_listeners.append(cb)
+
+
+def notify_blocked(what: str) -> bool:
+    """Tell the owner's interface an action was refused by the stop. Returns
+    True when listeners were called (False when rate-limited / none)."""
+    global _last_blocked_notify
+    with _state_lock:
+        now = time.monotonic()
+        if now - _last_blocked_notify < _BLOCKED_NOTIFY_GAP_S or not _blocked_listeners:
+            return False
+        _last_blocked_notify = now
+        listeners = list(_blocked_listeners)
+    for cb in listeners:
+        try:
+            cb(str(what or ""))
+        except Exception as e:
+            _log.warning("killswitch_blocked_listener_err", extra={"err": str(e)})
+    return True
+
+
 def clear_listeners() -> None:
     """Testing helper."""
+    global _last_blocked_notify
     with _state_lock:
         _listeners.clear()
+        _blocked_listeners.clear()
+        _last_blocked_notify = 0.0
