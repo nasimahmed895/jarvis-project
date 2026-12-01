@@ -195,7 +195,7 @@ def _emit(p: _Pending, status: str, *, approved: bool,
           result: Optional[str] = None, reason: str = "") -> None:
     outcome = {"approval_id": p.approval_id, "key": p.key, "title": p.title,
                "status": status, "approved": approved, "result": result,
-               "reason": reason}
+               "reason": reason, "step_id": p.step_id}
     for cb in list(_outcome_listeners):
         try:
             cb(outcome)

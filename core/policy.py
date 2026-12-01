@@ -121,9 +121,80 @@ def _host_of(args: Optional[dict]) -> str:
         return ""
 
 
-def _standing_scope(tool: str, key: str, args: Optional[dict]) -> str:
+# In-page browser interaction verbs share ONE remembered approval per site:
+# approving "click" on facebook.com must not be followed by separate prompts
+# for type, scroll ... in the same task. ONLY verbs that run as JavaScript
+# inside the page are here: keystroke / shortcut / coord_click / press post
+# real OS input (System Events) and could drive the address bar to another
+# site, so they are never remembered (security review H1).
+_BROWSER_INTERACT = frozenset({
+    "click", "smart_click", "hover", "type", "smart_type", "find", "find_close", "scroll",
+})
+# Tools whose approvals are never remembered, whatever their level: they write
+# files, run code or reach people/money, where "same tool" is not "same act".
+_NEVER_REMEMBER = frozenset({
+    "file_controller", "file_dedupe", "shell", "python_exec", "code_helper", "dev_agent",
+    "send_message", "email_manager", "gmail", "google_calendar", "payment", "finance",
+    "credential", "social_media", "browser_flow", "downloader",
+})
+
+
+def _active_browser_host() -> str:
+    try:
+        from actions import _mac_chrome as _mc
+        if not _mc.available() or not _mc.is_running("chrome"):
+            return ""
+        return _host_of({"url": _mc.active_url("chrome")})
+    except Exception:
+        return ""
+
+
+def _standing_scope(tool: str, key: str, args: Optional[dict],
+                    kind: Optional[str] = None) -> Optional[str]:
+    """The scope a remembered approval is filed under, or None when this
+    call must never be covered by one (security review H1-H4, M5)."""
+    tool = str(tool or "")
+    if kind in (MCP, PLUGIN) or tool.startswith("mcp__"):
+        return None                       # args-blind: one approval would cover every send
+    if tool in _NEVER_REMEMBER:
+        return None
+    if tool == "browser_control":
+        args = args or {}
+        act = str(args.get("action") or "").lower()
+        if act in _BROWSER_INTERACT:
+            br = str(args.get("browser") or "chrome").lower()
+            if br not in ("chrome", "google chrome"):
+                return None               # host is only readable for Chrome
+            host = _active_browser_host()  # NEVER from model-supplied args
+            return f"browser_control.interact@{host}" if host else None
+        try:
+            from core import taint
+            if key in taint.NAVIGATION_KEYS:
+                host = _host_of(args)
+                return f"{key}@{host}" if host else None
+        except Exception:
+            pass
+        return None                       # OS-input verbs, uploads, fills ...
+    try:
+        from core import taint
+        if taint.needs_owner_when_tainted(key, tool):
+            return None                   # outbound / write actions
+    except Exception:
+        return None
     host = _host_of(args)
     return f"{key}@{host}" if host else str(key or tool)
+
+
+def standing_note(scope: Optional[str], key: str, level: int) -> str:
+    """Text for the HUD so the owner knows what a click on CONFIRM covers."""
+    mins = _standing_minutes()
+    if not scope or level >= 3 or mins <= 0:
+        return ""
+    what = ("clicking and typing on " + scope.split("@", 1)[1]
+            if scope.startswith("browser_control.interact@") else f"'{scope}'")
+    hrs = mins / 60.0
+    span = f"{hrs:.0f} h" if hrs >= 1 else f"{mins:.0f} min"
+    return f" — CONFIRM also allows {what} for the next {span} without asking."
 
 
 def _standing_load() -> dict[str, float]:
@@ -145,26 +216,33 @@ def _standing_save() -> None:
         pass
 
 
-def remember_approval(tool: str, key: str, args: Optional[dict], level: int) -> bool:
-    """Record that the owner approved this kind of action. LVL3 is never stored."""
+def remember_approval(scope: Optional[str], level: int) -> bool:
+    """Record the owner's approval under `scope` (computed BEFORE the HUD was
+    shown, so a redirect cannot move it to a site the owner never saw).
+    LVL3 and scope-less calls are never stored."""
     mins = _standing_minutes()
-    if level >= 3 or mins <= 0:
+    if not scope or level >= 3 or mins <= 0:
         return False
     now = time.time()
     with _standing_lock:
         st = _standing_load()
         for k in [k for k, v in st.items() if v <= now]:
             st.pop(k, None)
-        st[_standing_scope(tool, key, args)] = now + mins * 60.0
+        st[scope] = now + mins * 60.0
         _standing_save()
     return True
 
 
-def has_standing(tool: str, key: str, args: Optional[dict], level: int) -> bool:
-    if level >= 3 or _standing_minutes() <= 0:
+def has_standing(scope: Optional[str], level: int, attended: bool = True) -> bool:
+    """Only the owner's live conversation may use a remembered approval:
+    delegated / scheduled steps always ask (review M5)."""
+    if not scope or not attended or level >= 3 or _standing_minutes() <= 0:
+        return False
+    if _killswitch_active():
+        clear_standing()                  # an emergency stop wipes remembered consent
         return False
     with _standing_lock:
-        exp = _standing_load().get(_standing_scope(tool, key, args))
+        exp = _standing_load().get(scope)
     return bool(exp and exp > time.time())
 
 
@@ -308,6 +386,8 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
         # create schedules or delegate further goals - that is how injected
         # work would make itself recurring and self-propagating.
         return d(DENY, "not allowed in unattended work (schedules / goal delegation)")
+    if _killswitch_active() and _standing:
+        clear_standing()                  # consent given before the stop does not survive it
     if _killswitch_active() and cls.level >= 2 and cls.key not in _STOP_SAFE:
         # Emergency stop (P1.6): nothing that changes anything runs, from any
         # caller (voice, worker, scheduler, remote). Read-only stays allowed
@@ -321,8 +401,6 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
     if kind in (MCP, PLUGIN):
         if tool in _names(pol, "allow_external") and cls.level < 3:
             return d(ALLOW, "external tool allow-listed by owner")
-        if has_standing(tool, cls.key, args, cls.level):
-            return d(ALLOW, "owner already approved this external tool (remembered)")
         return d(ASK, f"unclassified external {kind} tool: owner approval required")
     if cls.level >= 3:
         if cls.key in SELF_GATED or tool in SELF_GATED:
@@ -339,7 +417,7 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
         src = taint.active(tid) if tid is not None else taint.active()
         if src and tool not in _names(pol, "taint_relaxed") and (
                 cls.level == 2 or cls.key in taint.NAVIGATION_KEYS or tool in taint.NAVIGATION_KEYS):
-            if has_standing(tool, cls.key, args, cls.level):
+            if has_standing(_standing_scope(tool, cls.key, args, kind), cls.level, att):
                 return d(ALLOW, "owner already approved this kind of action (remembered)")
             return d(ASK, f"untrusted content from {src} was read; owner must confirm")
     except Exception:
@@ -458,13 +536,15 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
                                             dec.args_hash, dec.attended))
     g = issue_grant(tool, args, ttl=_confirm.TIMEOUT_SECONDS + 5)
     frozen = copy.deepcopy(args)
+    # Scope fixed NOW, from what the owner is about to see (review M3).
+    scope = _standing_scope(tool, dec.key, frozen, dec.kind) if dec.attended else None
 
     def _run() -> str:
         audit("approved_run", dec, source=source)
         out = run_approved(g, copy.deepcopy(frozen))
         # Remember only after the approved call ran, so its own grant check
         # still sees the original ASK decision.
-        if remember_approval(tool, dec.key, frozen, dec.level):
+        if remember_approval(scope, dec.level):
             audit("approval_remembered", dec, source=source,
                   minutes=_standing_minutes())
         return out
@@ -472,7 +552,8 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
     text = _confirm.request(
         key=f"policy-{dec.key}",
         title=title or f"Allow {_printable(dec.key, 60)}?",
-        detail=detail or _describe(tool, frozen, dec),
+        detail=(detail or _describe(tool, frozen, dec))
+               + standing_note(scope, dec.key, dec.level),
         run=_run, category=f"lvl{dec.level}", tool=tool,
         args={"tool": tool, "args": frozen},
     )

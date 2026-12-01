@@ -83,6 +83,23 @@ def test_osascript_variants_count_as_ui_scripting(argv):
     assert input_guard._is_ui_scripting(argv)
 
 
+def test_browser_execute_javascript_is_not_ui_scripting():
+    """Chrome's in-page JS cannot post OS input; it must not block approvals."""
+    assert not input_guard._is_ui_scripting(
+        ["osascript", "-e", 'tell application "Google Chrome" to execute active tab of '
+                            'front window javascript "document.title"'])
+
+
+@pytest.mark.parametrize("body", [
+    'run script "ObjC.import(\'CoreGraphics\')" in "JavaScript"',
+    "ObjC.import('CoreGraphics'); $.CGEventPost(0, e)",
+    'do shell script "cliclick c:100,100"',
+    'load script file "x.scpt"',
+])
+def test_jxa_smuggled_through_e_is_still_ui_scripting(body):
+    assert input_guard._is_ui_scripting(["osascript", "-e", body])
+
+
 def test_plain_app_osascript_is_not_ui_scripting():
     assert not input_guard._is_ui_scripting(
         ["osascript", "-e", 'tell application "Google Chrome" to get URL of active tab of front window'])
@@ -147,3 +164,7 @@ def test_banner_closed_during_arm_delay_does_not_crash():
     QTest.qWait(10)
     QTest.qWait(ui.ConfirmBanner.ARM_DELAY_MS + 100)          # old code: SIGABRT here
     assert app is not None
+
+
+def test_joined_dash_l_flag_is_ui_scripting():
+    assert input_guard._is_ui_scripting(["osascript", "-lJavaScript", "-e", "x"])

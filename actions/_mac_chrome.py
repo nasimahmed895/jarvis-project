@@ -27,6 +27,7 @@ Limits:
 from __future__ import annotations
 
 import json
+import re
 import platform
 import shlex
 import subprocess
@@ -256,23 +257,160 @@ def scroll(browser: str, direction: str = "down", amount: int = 600) -> str:
     return f"Scrolled {direction} by {abs(int(y))}px in {browser}."
 
 
-def click_text(browser: str, text: str) -> str:
-    """Best-effort click: finds the first element whose innerText contains
-    the given text (case-insensitive) and clicks it. For precise clicks the
-    CDP path is still better — but a lot of 'click the login button' asks
-    land here just fine."""
-    safe = text.replace("'", "\\'").replace('"', '\\"')
-    js = (
-        "(() => {"
-        f"const t = '{safe}'.toLowerCase();"
-        "const els = Array.from(document.querySelectorAll('a,button,[role=\"button\"],input[type=\"submit\"]'));"
-        "const hit = els.find(e => (e.innerText||e.value||'').toLowerCase().includes(t) && e.offsetParent !== null);"
-        "if (!hit) return 'NOT_FOUND';"
-        "hit.click(); return 'OK';"
-        "})()"
-    )
-    out = execute_js(browser, js)
-    return f"Clicked: {text}" if out.strip() == "OK" else f"Could not find clickable element matching: {text}"
+_LEAD_FILLER = {"the", "a", "an", "please", "click", "tap", "press", "on", "hit", "select",
+                "open", "choose", "that", "says", "labeled", "labelled", "called", "named"}
+_TAIL_FILLER = {"button", "link", "icon", "tab", "field", "box", "textbox", "option",
+                "item", "menu", "control", "element"}
+# Quotes only count when they wrap a phrase, never an apostrophe inside a word
+# ("What's on your mind" must stay whole).
+_QUOTED_RE = re.compile(
+    r"(?<![\w])[\"'‘“]([^\"‘’“”]{2,80}?)[\"'’”](?![\w])")
+_LOCATION_RE = re.compile(r"\s+\b(in|inside|at|under|near|within|from)\s+(the|your|my)\b.*$", re.I)
+
+
+def click_phrases(description: str) -> list[str]:
+    """Turn the model's free-text description into ordered search phrases.
+
+    The model rarely passes the literal label: it says "The 'Create a post'
+    button in the professional dashboard area". Matching that whole sentence
+    as a substring found nothing, so clicks failed on every real site.
+    Order: quoted phrases (most specific) -> the description minus its
+    location clause and leading/trailing filler words -> the raw text."""
+    d = re.sub(r"\s+", " ", (description or "")).strip()
+    if not d:
+        return []
+    out: list[str] = [m.strip() for m in _QUOTED_RE.findall(d)]
+    core = _LOCATION_RE.sub("", d)
+    core = re.sub(r"(?<![\w])[\"‘“]|[\"’”](?![\w])", " ", core)
+    words = core.strip(" .,:;-").split()
+    while words and words[0].lower().strip("'\"") in _LEAD_FILLER:
+        words.pop(0)
+    while words and words[-1].lower().strip("'\".,") in _TAIL_FILLER:
+        words.pop()
+    if words:
+        out.append(" ".join(words).strip("'\" "))
+    out.append(d)
+    seen, res = set(), []
+    for p in out:
+        k = p.strip().lower()
+        if k and k not in seen:
+            seen.add(k)
+            res.append(k)
+    return res[:5]
+
+
+_CLICK_JS = r"""
+(function(DESC, SEL){
+  function vis(e){
+    if(!e||!e.getClientRects||!e.getClientRects().length) return false;
+    var r=e.getBoundingClientRect(); if(r.width<2||r.height<2) return false;
+    var cs=getComputedStyle(e);
+    return cs.visibility!=='hidden' && cs.display!=='none' && parseFloat(cs.opacity||'1')>0.05;
+  }
+  function norm(x){
+    return String(x||'').toLowerCase().replace(/[\u2018\u2019\u02bc]/g,"'")
+      .replace(/[^\p{L}\p{N}\p{M}\s'|]/gu,' ').replace(/\s+/g,' ').trim();
+  }
+  function lab(e){
+    return [e.getAttribute('aria-label'), e.innerText, e.getAttribute('title'),
+            e.value, e.getAttribute('placeholder'), e.getAttribute('alt')]
+      .filter(function(x){return x;}).map(norm).filter(function(x){return x;}).join(' | ');
+  }
+  DESC = DESC.map(norm).filter(function(x){return x;});
+  // A short destructive label inside a longer description ("Delete" in
+  // "Delete draft") is never good enough: those need a real match.
+  var DANGER=/\b(delete|remove|discard|unfriend|block|leave|deactivate|unpublish|report|archive|unsend)\b/;
+  function actionable(e){
+    var n=e;
+    for(var i=0;i<6&&n&&n.getAttribute;i++){
+      var r=n.getAttribute('role')||'';
+      if(n.tagName==='A'||n.tagName==='BUTTON'||n.tagName==='INPUT'||n.tagName==='SUMMARY'||
+         /^(button|link|menuitem|menuitemradio|tab|option|checkbox|radio|switch|textbox|combobox)$/.test(r)||
+         n.getAttribute('tabindex')!==null||n.isContentEditable) return n;
+      n=n.parentElement;
+    }
+    return e;
+  }
+  function fire(el){
+    try{el.scrollIntoView({block:'center',inline:'center'});}catch(x){}
+    var r=el.getBoundingClientRect();
+    var o={bubbles:true,cancelable:true,composed:true,view:window,
+           clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,buttons:1};
+    try{el.dispatchEvent(new PointerEvent('pointerover',o));}catch(x){}
+    try{el.dispatchEvent(new PointerEvent('pointerdown',o));}catch(x){}
+    el.dispatchEvent(new MouseEvent('mousedown',o));
+    try{if(el.focus) el.focus();}catch(x){}
+    try{el.dispatchEvent(new PointerEvent('pointerup',o));}catch(x){}
+    el.dispatchEvent(new MouseEvent('mouseup',o));
+    el.click();
+  }
+  var el=null;
+  if(SEL){
+    try{var all=document.querySelectorAll(SEL);
+        for(var i=0;i<all.length;i++){ if(vis(all[i])){el=all[i];break;} }}catch(x){}
+  }
+  var Q='a,button,input[type=submit],input[type=button],summary,[role],[aria-label],[tabindex],[contenteditable=true],label';
+  if(!el && DESC.length){
+    var cands=document.querySelectorAll(Q), best=null, bs=0;
+    for(var i=0;i<cands.length;i++){
+      var c=cands[i]; if(!vis(c)) continue;
+      var L=lab(c); if(!L||L.length>300) continue;
+      var parts=L.split(' | ');
+      for(var k=0;k<DESC.length;k++){
+        var d=DESC[k], s=0;
+        if(L===d||parts.indexOf(d)>=0) s=100;
+        else if(parts.some(function(p){return p.indexOf(d)===0;})) s=75;
+        else if(L.indexOf(d)>=0) s=55;
+        else if(parts.some(function(p){return p.length>=4 && d.indexOf(p)>=0 && !DANGER.test(p);})) s=45;
+        else {
+          var t=d.split(' ').filter(function(x){return x.length>2;});
+          if(t.length){var h=t.filter(function(x){return L.indexOf(x)>=0;}).length;
+                       if(h/t.length>=0.75) s=35*h/t.length;}
+        }
+        if(s){
+          s += (DESC.length-k)*3 - Math.min(25, L.length/12);
+          if(c.closest && c.closest('[role=dialog]')) s += 8;   // the open dialog is what the user sees
+          if(s>bs){bs=s;best=c;}
+        }
+      }
+    }
+    el=best;
+  }
+  if(!el){
+    var seen={}, labels=[], cs2=document.querySelectorAll('button,a,[role=button],[role=link],[role=menuitem],[role=tab],[aria-label]');
+    for(var i=0;i<cs2.length&&labels.length<25;i++){
+      if(!vis(cs2[i])) continue;
+      var t2=(cs2[i].getAttribute('aria-label')||cs2[i].innerText||'').replace(/\s+/g,' ').trim();
+      if(t2&&t2.length<=60&&!seen[t2]){seen[t2]=1;labels.push(t2);}
+    }
+    return 'NOT_FOUND||'+labels.join(' ;; ');
+  }
+  var t=actionable(el); fire(t);
+  return 'OK||'+lab(t).slice(0,100);
+})
+"""
+
+
+def click_text(browser: str, text: str, selector: str | None = None) -> str:
+    """Click in the user's REAL browser tab by description and/or CSS selector.
+
+    Matching covers innerText, aria-label, title, placeholder and value; the
+    description is reduced to its quoted label / key words first. Visibility
+    is checked with getClientRects (offsetParent is null for everything in a
+    position:fixed dialog, which hid Facebook's whole composer). A miss is a
+    typed failure that lists the visible clickable labels, so the next try
+    can use a real one."""
+    from core import tool_result as _tr
+    phrases = click_phrases(text)
+    js = f"{_CLICK_JS}({json.dumps(phrases)}, {json.dumps(selector or '')})"
+    out = (execute_js(browser, js) or "").strip()
+    if out.startswith("OK||"):
+        return f"Clicked: {out[4:] or text} (in {browser})"
+    labels = out.split("||", 1)[1] if out.startswith("NOT_FOUND||") else ""
+    return _tr.failed(
+        f"No visible element matched {text or selector!r}. Nothing was clicked. "
+        + (f"Visible clickable labels right now: {labels}. Retry with one of these exact labels."
+           if labels else "Read the page (get_text) to find the real label, then retry."))
 
 
 # ── Tab listing / switching ───────────────────────────────────────────────────
@@ -610,24 +748,49 @@ def type_text(browser: str, selector: str | None, text: str,
     (function(){{
       var sel = '{safe_sel}';
       var el = null;
+      function vis(e){{ if(!e||!e.getClientRects().length) return false;
+        var r=e.getBoundingClientRect(); return r.width>1&&r.height>1; }}
+      function editable(e){{ return e && (e.isContentEditable || e.tagName==='TEXTAREA' ||
+        (e.tagName==='INPUT' && !/^(hidden|checkbox|radio|submit|button|file|image|reset)$/i.test(e.type))); }}
       if (sel) {{
         try {{ el = document.querySelector(sel); }} catch(e) {{ el = null; }}
         if (!el) el = window.__jarvisFind(sel);
-      }} else {{
-        el = document.activeElement;
-        if (el === document.body) el = null;
+      }}
+      if (!el && sel) return 'NOT_FOUND';   // a named field that is missing is a miss, not "somewhere else"
+      if (!el) {{
+        var a = document.activeElement;
+        if (a && a !== document.body && editable(a)) el = a;
+      }}
+      if (!el) {{
+        // Rich editors (Facebook / LinkedIn / X composers) are contenteditable
+        // role=textbox divs, usually inside an open dialog. Prefer the one in
+        // the dialog; otherwise accept a single visible editor on the page.
+        var eds = Array.from(document.querySelectorAll('[contenteditable=true],[role=textbox],textarea'))
+                       .filter(function(e){{ return vis(e) && editable(e); }});
+        var inDlg = eds.filter(function(e){{ return e.closest('[role=dialog]'); }});
+        if (inDlg.length) el = inDlg[inDlg.length-1];
+        else if (eds.length === 1) el = eds[0];
       }}
       if (!el) return 'NOT_FOUND';
       var cur = {clear} ? '' : (el.value || el.textContent || '');
       var ok = window.__jarvisSetValue(el, cur + '{safe_txt}');
-      return ok ? 'OK' : 'UNSUPPORTED';
+      if (!ok) return 'UNSUPPORTED';
+      var now = (el.value !== undefined && !el.isContentEditable) ? el.value : (el.innerText || el.textContent || '');
+      var want = '{safe_txt}'.slice(0, 20);
+      return now.indexOf(want) >= 0 ? 'OK' : 'NOT_APPLIED';
     }})()"""
+    from core import tool_result as _tr
     out = execute_js(browser, js).strip()
     if out == "OK":
-        return f"Typed into {browser}."
+        return f"Typed into {browser} and confirmed the text is in the field."
     if out == "NOT_FOUND":
-        return f"Could not find a field for: {selector or '(focused element)'}"
-    return f"Field cannot accept text (tag unsupported)."
+        return _tr.failed(
+            f"No text field found for {selector or 'the focused element'}; nothing was typed. "
+            f"Click the input/composer first (e.g. smart_click \"What's on your mind\"), then type.")
+    if out == "NOT_APPLIED":
+        return _tr.failed("Typed, but the text did not appear in the field (the editor rejected it). "
+                          "Nothing should be submitted.")
+    return _tr.failed("That element cannot accept text.")
 
 
 def fill_form(browser: str, fields: dict) -> str:

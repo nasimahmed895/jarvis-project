@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Facebook</title>
+<style>#dlg{position:fixed;top:40px;left:40px;width:500px;height:300px;display:none;background:#fff}</style></head>
+<body>
+<div role="navigation"><a href="#" aria-label="Facebook">f</a><div role="button" aria-label="Menu" tabindex="0">≡</div></div>
+<div role="main">
+  <div role="button" tabindex="0" id="composerOpen" onclick="document.getElementById('dlg').style.display='block'; window.opened=(window.opened||0)+1">
+    <span>What’s on your mind, Hisab Easy?</span></div>
+  <div role="button" tabindex="0" aria-label="Create post" id="createPost" onclick="window.created=1"><span>Create post</span></div>
+  <div style="display:none" role="button">Post</div>
+</div>
+<div id="dlg" role="dialog" aria-label="Create post">
+  <div contenteditable="true" role="textbox" id="editor" aria-label="What's on your mind?"></div>
+  <div role="button" tabindex="0" aria-label="Post" id="postBtn" onclick="window.posted=document.getElementById('editor').innerText">Post</div>
+</div>
+</body></html>

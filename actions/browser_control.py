@@ -2454,9 +2454,13 @@ def _try_applescript(browser: str | None, action: str, params: dict) -> str | No
             if not text:
                 return "No text to type."
             try:
+                hint = params.get("selector") or params.get("description") or None
+                if hint and str(hint).strip().lower().strip("()") in (
+                        "focused element", "focused", "current field", "active element"):
+                    hint = None
                 return _macchrome.type_text(
                     name,
-                    selector=params.get("selector"),
+                    selector=hint,
                     text=text,
                     clear_first=bool(params.get("clear_first", True)),
                 )
@@ -2557,9 +2561,13 @@ def _try_applescript(browser: str | None, action: str, params: dict) -> str | No
             )
         if action == "click" or action == "smart_click":
             text = params.get("text") or params.get("description") or ""
-            if not text:
-                return None  # selector-based clicks are more precise via Playwright
-            return _macchrome.click_text(name, text)
+            sel = params.get("selector") or ""
+            if not text and not sel:
+                return None
+            # Selector clicks run in the user's REAL tab too. Returning None
+            # here used to hand them to Playwright, which opened a separate
+            # browser window the user never asked for.
+            return _macchrome.click_text(name, text, selector=sel or None)
         if action == "press":
             key = (params.get("key") or "Enter").lower()
             js_map = {

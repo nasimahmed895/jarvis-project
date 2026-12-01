@@ -36,7 +36,10 @@ UNTRUSTED_SOURCES = {
     "web_search": None, "research": None, "grounded": None, "market_research": None,
     "youtube_video": None, "file_processor": None, "ai_site": None, "browser_flow": None,
     "email_manager": frozenset({"list", "read", "search", "inbox"}),
-    "browser_control": frozenset({"get_text", "find", "get_state", "screenshot", "search"}),
+    # click / smart_click return the visible labels of the page on a miss
+    # (attacker-controllable text), so their output is untrusted too.
+    "browser_control": frozenset({"get_text", "find", "get_state", "screenshot", "search",
+                                  "click", "smart_click"}),
     "file_controller": frozenset({"read", "search", "find"}),
     "screen_processor": None, "vision_analyze": None, "context_recall": None,
     # review M1: more ways outside text gets in

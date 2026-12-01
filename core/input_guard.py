@@ -202,8 +202,16 @@ def _is_ui_scripting(args) -> bool:
     body = " ".join(rest).lower()
     if "system events" in body or "com.apple.systemevents" in body:
         return True
-    if "-l" in rest or "javascript" in body:
-        return True                     # JXA: $.CGEventPost etc.
+    if any(a.startswith("-l") for a in rest):
+        return True                     # JXA (-l JavaScript / -lJavaScript): $.CGEventPost etc.
+    if ("run script" in body or "do shell script" in body or "objc.import" in body
+            or "cgevent" in body or "load script" in body):
+        return True                     # nested interpreters / shells can post input unseen
+    # NOTE: a browser's own `execute javascript` (tell application "Google
+    # Chrome" ... execute ... javascript "...") is NOT OS input. It runs inside
+    # the web page's sandbox and cannot reach the HUD. Counting it as UI
+    # scripting stamped the quiet window on every page read/click, so the
+    # owner's real CONFIRM clicks were rejected again and again.
     if "-e" not in rest:
         return True                     # script file or stdin: cannot inspect
     return False

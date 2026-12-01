@@ -66,6 +66,7 @@ def _isolate_standing_approvals(tmp_path, monkeypatch):
     config/approval_standing.json or inherit another test's approval."""
     from core import policy
     monkeypatch.setattr(policy, "_STANDING_PATH", tmp_path / "approval_standing.json")
+    monkeypatch.setattr(policy, "_active_browser_host", lambda: "")   # never touch real Chrome
     policy._standing = {}
     yield
     policy._standing = None
