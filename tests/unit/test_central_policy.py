@@ -349,6 +349,7 @@ _MODULE_OF = {
     "role.create": "role", "role.delete": "role", "mode.set": "mode",
     "gmail.send": "gmail", "google_calendar.create": "google_calendar",
     "google_calendar.update": "google_calendar",
+    "facebook.publish": "facebook", "facebook.resolve": "facebook",
 }
 
 

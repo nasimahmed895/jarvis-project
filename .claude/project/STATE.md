@@ -1,5 +1,16 @@
 # State
 
+## Current: Facebook integration (branch dev/facebook-p0, from agentick-mode @ 48ac171)
+phase: FB-P0 audit DONE (registry rows blocked: 260-feature list not supplied); FB-P1 Meta connector + draft-bound publish slice CODE+TESTS DONE; live validation PENDING (V-FB-01..07)
+last_completed_task: facebook tool + Meta connector + store; code review (15) + security audit (14) fixed except 2 owner decisions
+suite: 2702 passed, 35 skipped, 0 failed (baseline 2614/36/0); selftest PASS; CI ruff clean
+next_task: FB-P3 photo posts / scheduled publish / content calendar / dashboard read routes (docs/FACEBOOK_IMPLEMENTATION_ROADMAP.md)
+blocking: (1) owner must paste 260-feature list; (2) owner decision: default standing_excluded_hosts for facebook.com/messenger.com; (3) owner decision: shell/python_exec access to Keychain + memory/; (4) owner Meta dev app + test Page for live checks
+merge_push: NONE without owner permission
+last_checkpoint: 2026-12-01
+
+## Previous state
+
 strategy: BUILD ALL PHASES (P0-P5) → AUTOMATED TESTING → INTEGRATION REVIEW → FINAL REAL-WORLD TESTING → FIX → VERIFY → RELEASE (owner, 2026-11-30)
 phase: Phase 0 frozen on dev/phase-0 @ 8d9d8ce (code-level VERIFIED; real-Mac checks PENDING → final stage). Phase 1 planning on dev/phase-1
 last_completed_task: C6, C2, C5, C3, C4 implemented + independent security/code review fixes (0a03b94); C1 real-app smoke (offscreen, fake key) R1-R4

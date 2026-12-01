@@ -123,6 +123,14 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
               3: frozenset({"send"})},
     "google_calendar": {1: frozenset({"status", "list", "free_slots"}),
                         3: frozenset({"create", "update"})},
+    # Facebook Pages (official Graph API): reads are LVL1 (post text is
+    # untrusted, see core/taint); local drafts / settings are LVL2; anything
+    # that reaches the public Page, or unlocks a re-publish, is LVL3.
+    "facebook": {1: frozenset({"status", "pages", "refresh_pages", "page_info", "posts",
+                               "insights", "drafts"}),
+                 2: frozenset({"select_page", "draft", "compose", "edit_draft",
+                               "delete_draft"}),
+                 3: frozenset({"publish", "resolve"})},
     "schedule": {
         1: frozenset({"list", "history"}),
     },
@@ -165,7 +173,7 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
 
 # Level for an unknown or missing action of a verb-dispatcher; LVL2 unless listed.
 _VERB_DEFAULT: dict[str, int] = {"payment": 3, "game_updater": 3, "role": 3, "mode": 3,
-                                 "gmail": 3, "google_calendar": 3}
+                                 "gmail": 3, "google_calendar": 3, "facebook": 3}
 
 # Business categories declared by a caller (see classify_declared).
 _DECLARED_LVL3 = frozenset({

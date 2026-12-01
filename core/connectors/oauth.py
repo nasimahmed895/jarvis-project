@@ -110,11 +110,12 @@ class _Catcher(http.server.BaseHTTPRequestHandler):
 
 
 def catch_redirect(state: str, timeout_s: int = 300,
-                   on_ready: Optional[Callable[[str], None]] = None) -> dict:
-    """One-shot loopback listener on 127.0.0.1 (random port). Calls
+                   on_ready: Optional[Callable[[str], None]] = None, port: int = 0) -> dict:
+    """One-shot loopback listener on 127.0.0.1 (random port unless `port` is
+    given: Meta needs the exact redirect URI registered in the app). Calls
     on_ready(redirect_uri) once listening; returns {"code"} or {"error"}."""
     handler = type("Catcher", (_Catcher,), {"result": {}, "expected_state": state, "rejected": 0})
-    srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    srv = http.server.HTTPServer(("127.0.0.1", int(port)), handler)
     srv.timeout = 1
     redirect = f"http://127.0.0.1:{srv.server_address[1]}/"
     try:

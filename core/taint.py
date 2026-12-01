@@ -50,13 +50,17 @@ UNTRUSTED_SOURCES = {
     "calendar_manager": frozenset({"list", "get", "search", "today", "upcoming", "find"}),
     "gmail": frozenset({"list", "search", "read"}),            # Phase 5 connectors
     "google_calendar": frozenset({"list", "update"}),         # update echoes the event
+    # Page names, post text, metric labels: all written outside JARVIS.
+    "facebook": frozenset({"posts", "page_info", "pages", "refresh_pages", "insights",
+                           "drafts", "compose"}),
     "computer_control": frozenset({"paste", "screen_find", "copy"}),
     "code_helper": frozenset({"screen_debug", "explain"}),
 }
 
 # Handler default when `action` is missing (classification must follow the
 # handler, not the absent key).
-DEFAULT_ACTIONS = {"email_manager": "list", "gmail": "list", "google_calendar": "list"}
+DEFAULT_ACTIONS = {"email_manager": "list", "gmail": "list", "google_calendar": "list",
+                   "facebook": "status"}
 
 # Keys (tool or tool.action, as built by core.approval) that send something
 # out or change state, and therefore need the owner while tainted.
@@ -71,6 +75,7 @@ OUTBOUND_OR_WRITE = frozenset({
     "computer_control", "desktop_control", "computer_settings", "download",
     "calendar_manager.create", "calendar_manager.update", "calendar_manager.delete",
     "gmail.draft", "gmail.send", "google_calendar.create", "google_calendar.update",
+    "facebook.publish", "facebook.resolve",
     "crm.add_contact", "crm.update_contact", "crm.log", "crm.add_follow_up",
     "finance.add_expense", "finance.add_invoice", "finance.add_bill",
     "payment.prepare", "schedule.add", "code_helper.write", "code_helper.edit",

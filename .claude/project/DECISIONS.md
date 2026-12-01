@@ -39,3 +39,9 @@ Decision: even if every criterion holds, a cancelled run is CANCELLED with evide
 
 ## D-008 — Live tests are opt-in and key-safe (cycle 2)
 Decision: `tests/live` runs only with `JARVIS_LIVE=1` + keys (env or `JARVIS_LIVE_ENV_FILE`), $0.50 cap, evidence log without prompts/keys.
+
+## D-FB-01 — Facebook Pages via official Graph API only, as one grouped `facebook` tool (2026-12-01)
+Decision: reuse the Gmail connector pattern (connectors.json provider none|sandbox|meta, Keychain tokens, approval.require, taint). Publishing only from stored drafts, fingerprint-bound HUD approval, atomic claim, never retried, unknown outcome locks the draft. Dry-run default ON for the real provider. No personal profile / Groups / Marketplace / personal Messenger automation (no official API).
+
+## D-FB-02 — Remembered browser approvals on facebook.com left unchanged by default (2026-12-01)
+Decision: added opt-in `standing_excluded_hosts` (config/approval_policy.json) instead of changing the owner's recent, test-pinned behaviour. Security audit rates the default HIGH; recommendation to owner: enable for facebook.com, messenger.com. Pending owner.

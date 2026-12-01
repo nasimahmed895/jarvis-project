@@ -144,6 +144,17 @@ Each item lists the procedure source. Nothing here is complete.
 | V5-09 | If a whisper.cpp model is installed: STT RTF, RSS, WER | owner decision (disk) |
 | V5-10 | `validate_config.py`, `backup.py create/verify`, restore into a scratch copy, `upgrade.py --check` on the real install | Mac |
 
+### Added by Facebook Phase 1 (branch `dev/facebook-p0`)
+| ID | Check | Needs |
+|---|---|---|
+| V-FB-01 | `connect_meta.py --read` with the owner's dev-mode Meta app: loopback redirect `http://127.0.0.1:8765/` accepted; tokens only in the Keychain | Meta app, test Page |
+| V-FB-02 | `facebook pages` / `page_info` / `posts` on the test Page match what Facebook shows | test Page |
+| V-FB-03 | Which read permission Meta actually requires (`pages_read_engagement` vs `pages_manage_read_engagement`) | Meta app |
+| V-FB-04 | Dry-run publish: HUD shows full text, nothing appears on the Page | test Page |
+| V-FB-05 | `--live` publish to the TEST Page: post appears, result says "Verified"; second publish of the same draft refused | test Page |
+| V-FB-06 | `insights` default metric `page_media_view` accepted, or record which metric names work | test Page |
+| V-FB-07 | `connect_meta.py --revoke` removes the app under Facebook Settings → Business integrations | Meta account |
+
 | **ACTION** | **Rotate the Gemini API key** (a real key was printed in test output during Phase 3; see the Phase 3 security audit) | owner |
 
 ## Change log

@@ -80,6 +80,7 @@ SELF_GATED = frozenset({
     "mode.set",                          # actions/mode.py approval.require
     "gmail.send",                        # actions/gmail.py approval.require (draft-bound)
     "google_calendar.create", "google_calendar.update",  # actions/google_calendar.py
+    "facebook.publish", "facebook.resolve",  # actions/facebook.py approval.require (draft-bound)
 })
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -135,8 +136,21 @@ _BROWSER_INTERACT = frozenset({
 _NEVER_REMEMBER = frozenset({
     "file_controller", "file_dedupe", "shell", "python_exec", "code_helper", "dev_agent",
     "send_message", "email_manager", "gmail", "google_calendar", "payment", "finance",
-    "credential", "social_media", "browser_flow", "downloader",
+    "credential", "social_media", "browser_flow", "downloader", "facebook",
 })
+
+
+def _host_excluded(host: str) -> bool:
+    """config/approval_policy.json "standing_excluded_hosts": sites where an
+    approved click/type is never remembered, so every in-page action (e.g.
+    pressing "Post" on facebook.com) asks again. Matches the host and its
+    subdomains. Empty by default: the owner turns it on (Facebook Phase 0)."""
+    host = (host or "").lower().strip(".")
+    for h in _names(_owner_policy(), "standing_excluded_hosts"):
+        h = h.lower().strip().strip(".")
+        if h and (host == h or host.endswith("." + h)):
+            return True
+    return False
 
 
 def _active_browser_host() -> str:
@@ -166,6 +180,8 @@ def _standing_scope(tool: str, key: str, args: Optional[dict],
             if br not in ("chrome", "google chrome"):
                 return None               # host is only readable for Chrome
             host = _active_browser_host()  # NEVER from model-supplied args
+            if host and _host_excluded(host):
+                return None               # owner opted this site out (e.g. facebook.com)
             return f"browser_control.interact@{host}" if host else None
         try:
             from core import taint
