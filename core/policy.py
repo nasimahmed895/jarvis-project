@@ -88,6 +88,94 @@ AUDIT_PATH = _ROOT / "logs" / "approval_audit.jsonl"
 
 _audit_lock = threading.Lock()
 
+# ---------------------------------------------------------- standing approvals
+# One-time grants made the owner re-approve the SAME kind of action over and
+# over (and a remote owner cannot). After the owner approves an ASK that is not
+# irreversible (level < 3), the approval is remembered for a bounded time,
+# scoped to the tool/action and, for anything carrying a URL, the host.
+#   * never for LVL3 (irreversible / financial / outbound) - those always ask
+#   * expires (default 8 h, config/approval_policy.json "standing_ttl_minutes",
+#     0 turns the feature off) and survives restarts via config/approval_standing.json
+#   * revocable: clear_standing()
+_STANDING_PATH = _ROOT / "config" / "approval_standing.json"
+_DEFAULT_STANDING_MINUTES = 480.0
+_standing_lock = threading.Lock()
+_standing: dict[str, float] | None = None      # scope -> unix expiry
+
+
+def _standing_minutes() -> float:
+    try:
+        v = _owner_policy().get("standing_ttl_minutes", _DEFAULT_STANDING_MINUTES)
+        return max(0.0, float(v))
+    except (TypeError, ValueError):
+        return _DEFAULT_STANDING_MINUTES
+
+
+def _host_of(args: Optional[dict]) -> str:
+    try:
+        from urllib.parse import urlparse
+        u = (args or {}).get("url") or (args or {}).get("host") or ""
+        u = str(u)
+        return (urlparse(u if "//" in u else "//" + u).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _standing_scope(tool: str, key: str, args: Optional[dict]) -> str:
+    host = _host_of(args)
+    return f"{key}@{host}" if host else str(key or tool)
+
+
+def _standing_load() -> dict[str, float]:
+    global _standing
+    if _standing is None:
+        try:
+            data = json.loads(_STANDING_PATH.read_text(encoding="utf-8"))
+            _standing = {str(k): float(v) for k, v in data.items()}
+        except Exception:
+            _standing = {}
+    return _standing
+
+
+def _standing_save() -> None:
+    try:
+        _STANDING_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _STANDING_PATH.write_text(json.dumps(_standing or {}, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def remember_approval(tool: str, key: str, args: Optional[dict], level: int) -> bool:
+    """Record that the owner approved this kind of action. LVL3 is never stored."""
+    mins = _standing_minutes()
+    if level >= 3 or mins <= 0:
+        return False
+    now = time.time()
+    with _standing_lock:
+        st = _standing_load()
+        for k in [k for k, v in st.items() if v <= now]:
+            st.pop(k, None)
+        st[_standing_scope(tool, key, args)] = now + mins * 60.0
+        _standing_save()
+    return True
+
+
+def has_standing(tool: str, key: str, args: Optional[dict], level: int) -> bool:
+    if level >= 3 or _standing_minutes() <= 0:
+        return False
+    with _standing_lock:
+        exp = _standing_load().get(_standing_scope(tool, key, args))
+    return bool(exp and exp > time.time())
+
+
+def clear_standing() -> int:
+    """Forget every remembered approval. Returns how many were dropped."""
+    with _standing_lock:
+        n = len(_standing_load())
+        _standing_load().clear()
+        _standing_save()
+    return n
+
 
 @dataclass(frozen=True)
 class Decision:
@@ -230,6 +318,8 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
     if kind in (MCP, PLUGIN):
         if tool in _names(pol, "allow_external") and cls.level < 3:
             return d(ALLOW, "external tool allow-listed by owner")
+        if has_standing(tool, cls.key, args, cls.level):
+            return d(ALLOW, "owner already approved this external tool (remembered)")
         return d(ASK, f"unclassified external {kind} tool: owner approval required")
     if cls.level >= 3:
         if cls.key in SELF_GATED or tool in SELF_GATED:
@@ -246,6 +336,8 @@ def evaluate(tool: str, args: Optional[dict], *, kind: str,
         src = taint.active(tid) if tid is not None else taint.active()
         if src and tool not in _names(pol, "taint_relaxed") and (
                 cls.level == 2 or cls.key in taint.NAVIGATION_KEYS or tool in taint.NAVIGATION_KEYS):
+            if has_standing(tool, cls.key, args, cls.level):
+                return d(ALLOW, "owner already approved this kind of action (remembered)")
             return d(ASK, f"untrusted content from {src} was read; owner must confirm")
     except Exception:
         pass
@@ -360,7 +452,13 @@ def authorize(tool: str, args: Optional[dict], *, kind: str, source: str,
 
     def _run() -> str:
         audit("approved_run", dec, source=source)
-        return run_approved(g, copy.deepcopy(frozen))
+        out = run_approved(g, copy.deepcopy(frozen))
+        # Remember only after the approved call ran, so its own grant check
+        # still sees the original ASK decision.
+        if remember_approval(tool, dec.key, frozen, dec.level):
+            audit("approval_remembered", dec, source=source,
+                  minutes=_standing_minutes())
+        return out
 
     text = _confirm.request(
         key=f"policy-{dec.key}",

@@ -74,14 +74,14 @@ Total tools: **79** (68 actions, 11 native).
 | `weather_report` | action | actions/weather_report.py | -:1/allow |  |  |
 | `web_search` | action | actions/web_search.py | -:1/allow | yes |  |
 | `youtube_video` | action | actions/youtube_video.py | -:2/allow | yes |  |
-| `system_status` | native | main.py | -:2/allow |  |  |
-| `screen_process` | native | main.py | -:2/allow | yes |  |
+| `system_status` | native | main.py | -:1/allow |  |  |
+| `screen_process` | native | main.py | -:1/allow | yes |  |
 | `vision_stream` | native | main.py | -:2/allow | yes |  |
 | `close_camera` | native | main.py | -:2/allow |  |  |
 | `manage_monitor` | native | main.py | -:2/allow |  |  |
 | `shutdown_jarvis` | native | main.py | -:2/allow |  |  |
 | `save_memory` | native | main.py | -:2/allow |  |  |
-| `semantic_recall` | native | main.py | -:2/allow | yes |  |
-| `recall_memory` | native | main.py | -:2/allow | yes |  |
+| `semantic_recall` | native | main.py | -:1/allow | yes |  |
+| `recall_memory` | native | main.py | -:1/allow | yes |  |
 | `agent` | native | main.py | -:2/allow |  |  |
 | `undo` | native | main.py | -:2/allow |  |  |

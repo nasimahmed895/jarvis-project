@@ -48,6 +48,10 @@ _LVL1_READ_ONLY = frozenset({
     "web_search", "grounded", "research", "weather_report", "timezone_util",
     "context_recall", "vision_analyze", "screen_processor",
     "system_monitor", "net_monitor",
+    # Local, read-only: they never change anything outside JARVIS itself, so
+    # they must never wait on an approval banner (a recall parked behind an
+    # unseen banner looks exactly like a hung assistant).
+    "semantic_recall", "recall_memory", "system_status", "screen_process",
     "browser_control.get_text", "browser_control.get_url",
     "browser_control.get_state", "browser_control.list_tabs",
     "browser_control.list_browsers", "browser_control.screenshot",
@@ -122,6 +126,7 @@ _VERB_LEVELS: dict[str, dict[int, frozenset]] = {
     "schedule": {
         1: frozenset({"list", "history"}),
     },
+    "agent": {1: frozenset({"status", "list"})},
     "goal": {
         1: frozenset({"status", "report", "list"}),
         # LVL2: delegate (starts a plan; the plan's own gated steps are

@@ -94,3 +94,6 @@ memory/models/
 # encrypted site-credential fallback (actions/credential.py) and the owner's CV
 config/site_creds.enc
 config/resume.json
+
+# remembered owner approvals (per-machine state)
+config/approval_standing.json

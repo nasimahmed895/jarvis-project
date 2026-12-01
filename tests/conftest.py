@@ -61,6 +61,17 @@ def _isolated_approval_queue(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_standing_approvals(tmp_path, monkeypatch):
+    """Remembered approvals are process + file state: never let a test write
+    config/approval_standing.json or inherit another test's approval."""
+    from core import policy
+    monkeypatch.setattr(policy, "_STANDING_PATH", tmp_path / "approval_standing.json")
+    policy._standing = {}
+    yield
+    policy._standing = None
+
+
+@pytest.fixture(autouse=True)
 def _reset_prompt_injection_taint():
     """Phase 1 / P1.7: taint is process state; never leak it between tests."""
     try:
